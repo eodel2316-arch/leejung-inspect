@@ -218,3 +218,12 @@ button { cursor: pointer; }
 @media (max-width: 370px) { .seg3 button { font-size: 13px; } .kpis b { font-size: 16px; } .bar-r { grid-template-columns: 88px 1fr 54px; } .seal-n { font-size: 52px; } }
 .sheet > .empty, .sheet > .err { margin: 0; padding: 16px 14px; }
 .seg3 button.num { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
+/* 자동 로그인·로그아웃 */
+.remember { display: flex; gap: 10px; align-items: flex-start; margin-top: 16px; cursor: pointer; }
+.remember input { width: 22px; height: 22px; margin: 1px 0 0; accent-color: var(--forest); flex: none; }
+.remember span { font-weight: 600; font-size: 15px; display: flex; flex-direction: column; }
+.remember small { font-weight: 400; font-size: 13px; color: var(--mute); margin-top: 2px; }
+.account { margin-top: 36px; padding-top: 18px; border-top: 1px solid var(--line); }
+.account p { margin: 0 2px; font-size: 14px; display: flex; flex-direction: column; }
+.account small { color: var(--mute); font-size: 12.5px; }
+.account .btn { margin-top: 10px; }

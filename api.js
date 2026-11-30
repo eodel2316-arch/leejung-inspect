@@ -39,13 +39,18 @@
   const blobToDataUrl = b => new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(b); });
 
   // ---- 세션 ----
+  // 자동 로그인: 휴대폰(localStorage)에 남겨 앱을 닫았다 열어도 그대로(180일).
+  // 자동 로그인 끔: 이번에만(sessionStorage) — 앱·탭을 닫으면 로그아웃.
   function session() {
-    try { return JSON.parse(localStorage.getItem('inspect.session') || 'null'); } catch (e) { return null; }
+    let s = null;
+    try { s = JSON.parse(localStorage.getItem('inspect.session') || sessionStorage.getItem('inspect.session') || 'null'); } catch (e) { s = null; }
+    if (s && s.exp && s.exp < Date.now()) { setSession(null); return null; } // 기간 끝남
+    return s;
   }
-  function setSession(s) {
-    if (s) localStorage.setItem('inspect.session', JSON.stringify(s));
-    else localStorage.removeItem('inspect.session');
-    if (!s) localStorage.removeItem('inspect.list');
+  function setSession(s, remember) {
+    localStorage.removeItem('inspect.session'); sessionStorage.removeItem('inspect.session');
+    if (s) (remember === false ? sessionStorage : localStorage).setItem('inspect.session', JSON.stringify(s));
+    else localStorage.removeItem('inspect.list');
   }
 
   // ---- 휴대폰 저장본(목록) ----
@@ -88,17 +93,17 @@
     DEMO, uid, session,
     logout() { setSession(null); },
 
-    async login(storeId, pw) {
+    async login(storeId, pw, remember) {
       if (DEMO) {
         const isHq = storeId === 'HQ';
         const ok = isHq ? pw === CFG.DEMO_HQ_PW : pw === CFG.DEMO_STORE_PW;
         if (!ok) throw new Error('비밀번호가 맞지 않습니다.');
-        const s = { role: isHq ? 'hq' : 'store', storeId: isHq ? null : storeId, token: 'demo' };
-        setSession(s); return s;
+        const s = { role: isHq ? 'hq' : 'store', storeId: isHq ? null : storeId, token: 'demo', exp: Date.now() + (remember ? 180 : 1) * 864e5 };
+        setSession(s, remember); return s;
       }
-      const j = await call('login', { storeId, pw });
-      const s = { role: j.role, storeId: j.storeId, token: j.token };
-      setSession(s);
+      const j = await call('login', { storeId, pw, remember: !!remember });
+      const s = { role: j.role, storeId: j.storeId, token: j.token, exp: Date.now() + (j.days || 1) * 864e5 - 60e3 };
+      setSession(s, remember);
       API.list().catch(() => {}); // 목록을 미리 받아 둠
       return s;
     },

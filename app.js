@@ -131,6 +131,8 @@
           </select></label>
         <label class="fld"><span>비밀번호</span>
           <input id="lgPw" type="password" inputmode="numeric" autocomplete="current-password"></label>
+        <label class="remember"><input type="checkbox" id="lgRemember" ${localStorage.getItem('inspect.remember') === '0' ? '' : 'checked'}>
+          <span>자동 로그인<small>앱을 닫았다 열어도 로그인이 유지됩니다. 여러 사람이 같이 쓰는 휴대폰이면 끄세요.</small></span></label>
         <button class="btn btn-main" id="lgBtn">들어가기</button>
         ${API.DEMO ? `<p class="hint">시험 모드 비밀번호는 매장 ${esc(CFG.DEMO_STORE_PW)}, 본사 ${esc(CFG.DEMO_HQ_PW)}입니다.</p>` : ''}
       </main>`;
@@ -139,7 +141,9 @@
       const st = document.getElementById('lgStore').value, pw = document.getElementById('lgPw').value;
       if (!st) return toast('매장을 골라 주세요.');
       const btn = document.getElementById('lgBtn'); btn.disabled = true; btn.textContent = '확인하는 중';
-      try { await API.login(st, pw); localStorage.setItem('inspect.lastStore', st); go('#/'); }
+      const remember = document.getElementById('lgRemember').checked;
+      localStorage.setItem('inspect.remember', remember ? '1' : '0');
+      try { await API.login(st, pw, remember); localStorage.setItem('inspect.lastStore', st); go('#/'); }
       catch (e) { toast(e.message); btn.disabled = false; btn.textContent = '들어가기'; }
     };
     document.getElementById('lgBtn').onclick = doLogin;
@@ -162,6 +166,10 @@
       ${hq ? '<button class="btn btn-line" data-go="#/hq">전 매장 취합 보기</button>' : ''}
       <h2 class="h2">지난 점검</h2>
       <div id="recent" class="sheet rows"></div>
+      <div class="account">
+        <p>지금 로그인: ${esc(hq ? CFG.HQ_NAME : storeName(s.storeId))}${localStorage.getItem('inspect.session') ? '<small>자동 로그인 켜짐</small>' : '<small>앱을 닫으면 로그아웃됩니다</small>'}</p>
+        <button class="btn btn-line" data-act="logout">로그아웃</button>
+      </div>
     </main>`;
     const sel = document.getElementById('hmStore');
     const drawStarts = async () => {
@@ -635,7 +643,7 @@
   }
   document.addEventListener('click', e => {
     const g = e.target.closest('[data-go]'); if (g) { e.preventDefault(); go(g.dataset.go); return; }
-    if (e.target.closest('[data-act="logout"]') && confirm('로그아웃할까요? 쓰던 점검은 이 휴대폰에 남아 있습니다.')) { API.logout(); go('#/'); }
+    if (e.target.closest('[data-act="logout"]') && confirm('로그아웃할까요? 다음에 들어올 때 비밀번호를 다시 넣어야 합니다. 쓰던 점검은 이 휴대폰에 남아 있습니다.')) { API.logout(); toast('로그아웃했습니다.'); go('#/'); }
   });
   window.addEventListener('hashchange', route);
   window.APP = { CL, itemScore, grade, sections, deducted, storeName, num, downloadBlob, fmtDate };
