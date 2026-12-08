@@ -27,13 +27,28 @@
       const tx = d.transaction(store, mode);
       const req = fn(tx.objectStore(store));
       tx.oncomplete = () => res(req && req.result);
-      tx.onerror = () => rej(tx.error);
+      tx.onerror = tx.onabort = () => rej(tx.error || new Error('휴대폰 저장 공간에 쓰지 못했습니다'));
     });
   }
   const idbGet = (s, k) => idb(s, 'readonly', o => o.get(k));
   const idbPut = (s, k, v) => idb(s, 'readwrite', o => o.put(v, k));
   const idbDel = (s, k) => idb(s, 'readwrite', o => o.delete(k));
   const idbAll = (s) => idb(s, 'readonly', o => o.getAll());
+
+  // 사진은 그림 파일(Blob) 그대로 넣으면 아이폰(사파리)에서 저장이 실패한다 → 숫자 데이터(ArrayBuffer)로 바꿔 저장.
+  // 그래도 저장이 안 되는 휴대폰은 앱을 켜 둔 동안만 메모리에 둔다(바로 구글로 올라가므로 제출에는 지장 없음).
+  const memPhotos = new Map();
+  async function putPhoto(id, blob) {
+    const rec = { t: blob.type || 'image/jpeg', b: await new Response(blob).arrayBuffer() };
+    try { await idbPut('photos', id, rec); } catch (e) { memPhotos.set(id, blob); }
+  }
+  async function getPhoto(id) {
+    if (memPhotos.has(id)) return memPhotos.get(id);
+    let v = null; try { v = await idbGet('photos', id); } catch (e) { v = null; }
+    if (!v) return null;
+    return v instanceof Blob ? v : new Blob([v.b], { type: v.t });
+  }
+  async function delPhoto(id) { memPhotos.delete(id); try { await idbDel('photos', id); } catch (e) { /* 무시 */ } }
 
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   const blobToDataUrl = b => new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(b); });
@@ -112,19 +127,19 @@
     saveDraft: (key, d) => idbPut('kv', 'draft:' + key, d),
     loadDraft: key => idbGet('kv', 'draft:' + key),
     deleteDraft: key => idbDel('kv', 'draft:' + key),
-    async putLocalPhoto(blob) { const id = 'l:' + uid(); await idbPut('photos', id, blob); return id; },
-    async deleteLocalPhoto(id) { if (id && id.startsWith('l:')) await idbDel('photos', id); },
+    async putLocalPhoto(blob) { const id = 'l:' + uid(); await putPhoto(id, blob); return id; },
+    async deleteLocalPhoto(id) { if (id && id.startsWith('l:')) await delPhoto(id); },
 
     async photoUrl(ref) {
       if (!ref) return '';
       if (ref.startsWith('g:')) return 'https://drive.google.com/thumbnail?id=' + ref.slice(2) + '&sz=w1200';
-      const b = await idbGet('photos', ref);
+      const b = await getPhoto(ref);
       return b ? URL.createObjectURL(b) : '';
     },
     async photoBlob(ref) {
       if (!ref) return null;
       if (ref.startsWith('g:')) { const j = await call('getPhoto', { fileId: ref.slice(2) }); return (await fetch(j.dataUrl)).blob(); }
-      return idbGet('photos', ref);
+      return getPhoto(ref);
     },
 
     // 휴대폰 사진(l:)을 저장소로 올리고 저장소 참조를 돌려줌. 같은 사진을 동시에 두 번 부르면 한 번만 올림.
@@ -132,8 +147,8 @@
       if (!ref || !ref.startsWith('l:')) return Promise.resolve(ref);
       if (uploading.has(ref)) return uploading.get(ref);
       const p = (async () => {
-        const b = await idbGet('photos', ref);
-        if (DEMO) { const id = 'p:' + uid(); await idbPut('photos', id, b); return id; }
+        const b = await getPhoto(ref); if (!b) throw new Error('사진을 찾지 못했습니다. 다시 넣어 주세요.');
+        if (DEMO) { const id = 'p:' + uid(); await putPhoto(id, b); return id; }
         const j = await call('uploadPhoto', Object.assign({ dataUrl: await blobToDataUrl(b) }, meta || {}));
         return 'g:' + j.fileId;
       })();

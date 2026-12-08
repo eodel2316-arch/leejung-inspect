@@ -118,7 +118,7 @@
         const ids = []; let bad = 0, why = '';
         for (const f of files) {
           try { ids.push(await API.putLocalPhoto(await compress(f))); }
-          catch (e) { bad++; why = /[가-힣]/.test(e.message || '') ? e.message : (isHeic(f) ? 'HEIC 사진을 읽지 못했습니다' : '사진 형식을 읽지 못했습니다'); }
+          catch (e) { bad++; why = /[가-힣]/.test((e && e.message) || '') ? e.message : (isHeic(f) ? 'HEIC 사진을 읽지 못했습니다' : '사진 형식을 읽지 못했습니다'); }
         }
         if (bad) toast(`사진 ${bad}장을 넣지 못했습니다(${why}). 다른 사진을 고르거나 다시 찍어 주세요.`);
         else toast(ids.length > 1 ? `사진 ${ids.length}장을 넣었습니다.` : '사진을 넣었습니다.');
