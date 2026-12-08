@@ -164,6 +164,18 @@
       return insp;
     },
 
+    // 제출한 점검 고치기(같은 id로 덮어씀, 점장 확인은 다시 받음)
+    async update(insp) {
+      if (DEMO) {
+        const old = await idbGet('inspections', insp.id);
+        insp.submittedAt = old.submittedAt; insp.editedAt = new Date().toISOString();
+        insp.edits = (old.edits || []).concat([{ at: insp.editedAt, by: insp.editedBy || insp.inspector, before: old.total }]);
+        await idbPut('inspections', insp.id, insp);
+      } else insp = (await call('update', { inspection: insp })).inspection;
+      upsertCache(insp);
+      return insp;
+    },
+
     cachedList,
     // 저장소에서 새로 받음(받은 것은 저장본으로)
     async list() {

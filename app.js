@@ -264,28 +264,51 @@
       .catch(() => { /* 제출할 때 다시 올림 */ });
   }
 
-  async function viewCheck(type, storeId) {
+  const draftKey = (type, storeId, editId) => editId ? 'edit:' + editId : storeId + ':' + type;
+  const checkPath = (type, storeId, editId) => '#/check/' + type + '/' + storeId + (editId ? '/' + encodeURIComponent(editId) : '');
+  // 제출한 점검을 고치기: 저장된 답을 초안으로 되살려 같은 점검 화면에서 고친다
+  async function startEdit(id) {
+    const x = API.cachedGet(id) || await API.get(id).catch(() => null);
+    if (!x) { toast('기록을 찾지 못했습니다.'); return go('#/'); }
+    const key = 'edit:' + id;
+    if (!(await API.loadDraft(key))) {
+      const items = {}; const fixes = {};
+      for (const [no, v] of Object.entries(x.items)) {
+        items[no] = { done: true, light: v.light || 0, big: v.big || 0, level: v.level || null, note: v.note || '', photos: (v.photos || []).slice() };
+        if (v.fix) fixes[no] = v.fix;
+      }
+      await API.saveDraft(key, { key, id: x.id, editOf: x.id, type: x.type, storeId: x.storeId, by: x.by, date: x.date, items, fixes,
+        inspector: x.inspector, editedBy: localStorage.getItem('inspect.inspector') || '', notes: x.notes || '', dueDate: x.dueDate || '',
+        startedAt: x.startedAt, origTotal: x.total, up: {} });
+    }
+    go(checkPath(x.type, x.storeId, id));
+  }
+
+  async function viewCheck(type, storeId, editId) {
     const s = API.session();
     if (s.role === 'store' && storeId !== s.storeId) return go('#/');
-    const cl = CL[type]; const key = storeId + ':' + type;
+    const cl = CL[type]; const key = draftKey(type, storeId, editId);
     D = await API.loadDraft(key);
+    if (!D && editId) return startEdit(editId);
     if (!D) D = { key, type, storeId, by: s.role === 'hq' ? 'hq' : 'store', date: today(), items: {}, inspector: localStorage.getItem('inspect.inspector') || '', notes: '', dueDate: '', startedAt: new Date().toISOString() };
     if (!D.id) D.id = newId(type, storeId);
     D.up = D.up || {};
     // 예전에 올리다 만 사진 다시 올리기
     for (const [no, st] of Object.entries(D.items)) for (const p of (st.photos || [])) if (!D.up[p]) uploadBg(p, Number(no));
     const secs = sections(cl);
-    $app.innerHTML = bar(cl.name, '#/') + `
+    const back = editId ? '#/r/' + encodeURIComponent(editId) : '#/';
+    $app.innerHTML = bar(editId ? cl.name + ' 고치기' : cl.name, back) + `
       <div class="progress" id="prog"></div>
       <main class="page check">
         <p class="who-store">${esc(storeName(storeId))}</p>
+        ${editId ? `<p class="edit-note">${fmtDateY(D.date)}에 제출한 점검을 고치는 중입니다. 다 고친 뒤 마무리에서 저장하세요.</p>` : ''}
         <details class="rules"><summary>채점 방법</summary><ul>${cl.rules.map(r => `<li>${esc(r)}</li>`).join('')}</ul></details>
         ${secs.map((sec, i) => `<section class="sec">
           <header class="sec-h"><h3>${esc(sec.name)}</h3><span id="sub${i}"></span></header>
           <div class="sheet">${sec.items.map(it => `<div class="it" id="it${it.no}"></div>`).join('')}</div>
         </section>`).join('')}
         <button class="btn btn-main" id="toFinish">마무리하기</button>
-        <button class="btn btn-quiet" id="discard">이 점검 지우고 처음부터</button>
+        <button class="btn btn-quiet" id="discard">${editId ? '고치기 그만두기(제출한 내용은 그대로)' : '이 점검 지우고 처음부터'}</button>
       </main>`;
     for (const it of cl.items) renderItem(cl, it);
     renderProgress(cl);
@@ -298,12 +321,12 @@
         document.getElementById('it' + first.no).scrollIntoView({ behavior: 'smooth', block: 'center' });
         return;
       }
-      go('#/finish/' + type + '/' + storeId);
+      go('#/finish/' + type + '/' + storeId + (editId ? '/' + encodeURIComponent(editId) : ''));
     };
     document.getElementById('discard').onclick = async () => {
-      if (!confirm('쓰던 점검을 지울까요? 되돌릴 수 없습니다.')) return;
+      if (!confirm(editId ? '고친 내용을 버릴까요? 제출한 점검은 그대로 남습니다.' : '쓰던 점검을 지울까요? 되돌릴 수 없습니다.')) return;
       for (const st of Object.values(D.items)) for (const p of (st.photos || [])) await API.deleteLocalPhoto(p);
-      clearTimeout(saveTimer); await API.deleteDraft(key); D = null; go('#/');
+      clearTimeout(saveTimer); await API.deleteDraft(key); D = null; go(back);
     };
     const main = $app.querySelector('main');
     main.addEventListener('click', e => onItemClick(e, cl));
@@ -379,29 +402,32 @@
   }
 
   // ---------- 마무리·제출 ----------
-  async function viewFinish(type, storeId) {
-    const cl = CL[type]; const key = storeId + ':' + type;
-    D = await API.loadDraft(key); if (!D) return go('#/');
+  async function viewFinish(type, storeId, editId) {
+    const cl = CL[type]; const key = draftKey(type, storeId, editId);
+    D = await API.loadDraft(key); if (!D) return go(editId ? '#/r/' + encodeURIComponent(editId) : '#/');
     const sm = summarize(cl, D.items);
     const ded = cl.items.filter(it => { const sc = itemScore(cl, it, D.items[it.no]); return sc != null && sc < it.max; });
-    $app.innerHTML = bar('마무리', '#/check/' + type + '/' + storeId) + `<main class="page">
-      ${seal(sm.total, `${esc(storeName(storeId))} ${esc(cl.name)}`, ded.length ? `감점 항목 ${ded.length}개` : '감점 없음')}
+    $app.innerHTML = bar(editId ? '고친 내용 저장' : '마무리', checkPath(type, storeId, editId)) + `<main class="page">
+      ${seal(sm.total, `${esc(storeName(storeId))} ${esc(cl.name)}`, editId && D.origTotal != null && D.origTotal !== sm.total ? `처음 ${num(D.origTotal)}점에서 바뀜` : (ded.length ? `감점 항목 ${ded.length}개` : '감점 없음'))}
       ${sm.critical.length ? `<p class="alert">중요도 상 항목 ${sm.critical.length}개가 0점입니다. 오늘 바로 조치가 필요합니다.</p>` : ''}
       <div class="form">
         <label class="fld"><span>점검일</span><input id="fDate" type="date" value="${esc(D.date)}"></label>
         <label class="fld"><span>점검자 이름</span><input id="fName" value="${esc(D.inspector)}" autocomplete="name"></label>
+        ${editId ? `<label class="fld"><span>고친 사람</span><input id="fEditor" value="${esc(D.editedBy || '')}" autocomplete="name"></label>` : ''}
         <div class="fld"><span>점검 구분</span><div class="seg2">
           <button class="${D.by === 'hq' ? 'on' : ''}" data-by="hq">본사 점검</button>
           <button class="${D.by === 'store' ? 'on' : ''}" data-by="store">매장 자체 점검</button></div></div>
         <label class="fld"><span>특이사항</span><textarea id="fNotes" rows="4">${esc(D.notes)}</textarea></label>
         <label class="fld"><span>조치 기한${ded.length ? '' : ' (감점이 없으면 비워도 됩니다)'}</span><input id="fDue" type="date" value="${esc(D.dueDate)}"></label>
       </div>
-      <button class="btn btn-main" id="fSubmit">제출하기</button>
-      <p class="hint">제출하면 점장님이 확인 버튼을 누르고, 감점 항목마다 조치 후 사진을 올립니다.</p>
+      <button class="btn btn-main" id="fSubmit">${editId ? '고친 내용 저장' : '제출하기'}</button>
+      <p class="hint">${editId ? '저장하면 점장 확인을 다시 받아야 합니다. 이미 올린 조치 후 사진은 그 항목이 아직 감점이면 그대로 남습니다.' : '제출하면 점장님이 확인 버튼을 누르고, 감점 항목마다 조치 후 사진을 올립니다.'}</p>
     </main>`;
     const sync = () => {
       D.date = document.getElementById('fDate').value; D.inspector = document.getElementById('fName').value.trim();
-      D.notes = document.getElementById('fNotes').value; D.dueDate = document.getElementById('fDue').value; saveSoon();
+      D.notes = document.getElementById('fNotes').value; D.dueDate = document.getElementById('fDue').value;
+      const ed = document.getElementById('fEditor'); if (ed) D.editedBy = ed.value.trim();
+      saveSoon();
     };
     $app.querySelectorAll('input,textarea').forEach(x => x.oninput = sync);
     $app.querySelectorAll('[data-by]').forEach(b => b.onclick = () => {
@@ -412,17 +438,18 @@
       if (!D.inspector) return toast('점검자 이름을 적어 주세요.');
       if (!D.date) return toast('점검일을 골라 주세요.');
       if (ded.length && !D.dueDate) return toast('감점 항목이 있어 조치 기한이 필요합니다.');
-      localStorage.setItem('inspect.inspector', D.inspector);
+      if (editId && !D.editedBy) return toast('고친 사람 이름을 적어 주세요.');
+      localStorage.setItem('inspect.inspector', editId ? D.editedBy : D.inspector);
       const btn = document.getElementById('fSubmit'); btn.disabled = true;
-      try { const id = await submitDraft(cl, sm, btn); toast('제출했습니다.'); go('#/r/' + encodeURIComponent(id)); }
-      catch (e) { toast(e.message); btn.disabled = false; btn.textContent = '제출하기'; }
+      try { const id = await submitDraft(cl, sm, btn); toast(editId ? '고친 내용을 저장했습니다.' : '제출했습니다.'); go('#/r/' + encodeURIComponent(id)); }
+      catch (e) { toast(e.message); btn.disabled = false; btn.textContent = editId ? '고친 내용 저장' : '제출하기'; }
     };
   }
 
   async function submitDraft(cl, sm, btn) {
     const d = D; const id = d.id;
     const refs = []; for (const it of cl.items) for (const p of (d.items[it.no].photos || [])) refs.push([p, it.no]);
-    let n = 0; const left = refs.filter(([p]) => !(d.up || {})[p]).length;
+    let n = 0; const left = refs.filter(([p]) => p.startsWith('l:') && !(d.up || {})[p]).length;
     btn.textContent = left ? `사진 올리는 중 0/${left}` : '저장하는 중';
     const insp = {
       id, type: d.type, storeId: d.storeId, storeName: storeName(d.storeId), by: d.by, date: d.date,
@@ -432,9 +459,13 @@
       titles: Object.fromEntries(cl.items.map(it => [it.no, it.title])),
       startedAt: d.startedAt, submittedAt: new Date().toISOString(), confirmedAt: null, confirmedBy: null
     };
+    if (d.editOf) insp.editedBy = d.editedBy;
     for (const it of cl.items) {
       const s = d.items[it.no];
       insp.items[it.no] = { score: itemScore(cl, it, s), light: s.light || 0, big: s.big || 0, level: s.level || null, note: s.note || '', photos: [] };
+      // 고치기: 이미 올린 조치 기록은 그 항목이 아직 감점일 때만 남김
+      const fx = d.fixes && d.fixes[it.no];
+      if (fx && insp.items[it.no].score < it.max) insp.items[it.no].fix = fx;
     }
     // 사진(아직 안 올라간 것만)과 카톡용 결과 그림을 동시에 올림
     const summaryJob = (async () => {
@@ -443,6 +474,7 @@
     })();
     const ups = await inParallel(refs, 3, async ([p, no]) => {
       if (d.up && d.up[p]) return d.up[p];
+      if (!p.startsWith('l:')) return p; // 이미 올라간 사진
       const g = await API.uploadPhoto(p, { inspectionId: id, storeId: d.storeId, no, kind: 'before' });
       n++; btn.textContent = `사진 올리는 중 ${n}/${left}`;
       return g;
@@ -450,7 +482,7 @@
     refs.forEach(([p, no], i) => insp.items[no].photos.push(ups[i]));
     insp.summaryImage = await summaryJob;
     btn.textContent = '저장하는 중';
-    await API.submit(insp);
+    if (d.editOf) await API.update(insp); else await API.submit(insp);
     clearTimeout(saveTimer);
     for (const [p] of refs) await API.deleteLocalPhoto(p);
     await API.deleteDraft(d.key); D = null;
@@ -494,6 +526,7 @@
         <dt>점검일</dt><dd>${fmtDateY(x.date)}</dd>
         <dt>구분</dt><dd>${byName(x.by)}</dd>
         <dt>점검자</dt><dd>${esc(x.inspector)}</dd>
+        ${x.edits && x.edits.length ? `<dt>고친 기록</dt><dd>${x.edits.map(e => `${fmtTime(e.at)} ${esc(e.by || '')}<small>${num(e.before)}점에서 고침</small>`).join('<br>')}</dd>` : ''}
         <dt>점장 확인</dt><dd>${x.confirmedAt ? `<span class="ok">${ICON.check}${esc(x.confirmedBy)}</span> <small>${fmtTime(x.confirmedAt)}</small>` : '<button class="btn-sm" data-act="confirm">확인하기</button>'}</dd>
         ${ded.length ? `<dt>조치 기한</dt><dd>${fmtDateY(x.dueDate) || '없음'}</dd>` : ''}
       </dl>
@@ -510,9 +543,11 @@
         <button class="btn btn-line" data-act="excel">엑셀로 받기</button>
         ${x.summaryImage ? '<button class="btn btn-line" data-act="img">결과 그림 저장</button>' : ''}
       </div>
+      <button class="btn btn-line" data-act="edit" id="editBtn">점검 내용 고치기</button>
       ${s.role === 'hq' ? '<button class="btn btn-quiet" data-act="remove">이 점검 지우기</button>' : ''}
     </main>`;
     fillPhotos($app);
+    API.loadDraft('edit:' + x.id).then(dr => { const b = document.getElementById('editBtn'); if (dr && b) b.textContent = '고치던 내용 이어서 하기'; });
     $app.querySelector('main').onclick = async e => {
       const b = e.target.closest('[data-act]'); if (!b) return;
       const act = b.dataset.act;
@@ -524,6 +559,7 @@
         try { renderResult(await API.confirm(x.id, name.trim())); toast('점장 확인을 남겼습니다.'); } catch (er) { toast(er.message); b.disabled = false; b.textContent = '확인하기'; }
       }
       if (act === 'fix') return fixDialog(x, Number(b.dataset.no));
+      if (act === 'edit') return startEdit(x.id);
       if (act === 'excel') { b.disabled = true; b.textContent = '엑셀 만드는 중'; try { await window.XLS.inspection(x); } catch (er) { toast('엑셀을 만들지 못했습니다. ' + er.message); } b.disabled = false; b.textContent = '엑셀로 받기'; }
       if (act === 'img') { b.disabled = true; const bl = await API.photoBlob(x.summaryImage); downloadBlob(bl, `${storeName(x.storeId)}_${cl.name}_${x.date}.png`); b.disabled = false; }
       if (act === 'remove') {
@@ -678,8 +714,9 @@
     const s = API.session();
     const h = location.hash.replace(/^#\/?/, '').split('/');
     if (!s) return viewLogin();
-    if (h[0] === 'check') return viewCheck(h[1], h[2]);
-    if (h[0] === 'finish') return viewFinish(h[1], h[2]);
+    if (h[0] === 'check') return viewCheck(h[1], h[2], h[3] ? decodeURIComponent(h[3]) : null);
+    if (h[0] === 'finish') return viewFinish(h[1], h[2], h[3] ? decodeURIComponent(h[3]) : null);
+    if (h[0] === 'edit') return startEdit(decodeURIComponent(h[1]));
     if (h[0] === 'r') return viewResult(decodeURIComponent(h[1]));
     if (h[0] === 'hq') return viewHq();
     return viewHome();
