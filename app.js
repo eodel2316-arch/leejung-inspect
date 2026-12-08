@@ -63,24 +63,67 @@
   const openFixes = x => deducted(CL[x.type], x).filter(it => !x.items[it.no].fix).length;
 
   // ---------- 사진 ----------
+  // 사진을 긴 쪽 1280px JPEG로 줄인다. 휴대폰마다 사진을 읽는 방법이 달라 차례로 시도한다.
+  const isHeic = f => /hei[cf]/i.test(f.type) || /\.hei[cf]$/i.test(f.name || '');
+  let heicLib = null;
+  function loadHeicLib() { // 갤럭시 '고효율 사진(HEIC)'은 크롬이 못 읽어서, 그때만 변환 도구를 받음
+    if (window.heic2any) return Promise.resolve();
+    return heicLib || (heicLib = new Promise((res, rej) => {
+      const s = document.createElement('script'); s.src = 'https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js';
+      s.onload = res; s.onerror = () => { heicLib = null; rej(new Error('HEIC 변환 도구를 받지 못했습니다')); };
+      document.head.appendChild(s);
+    }));
+  }
+  async function decode(blob) {
+    if (window.createImageBitmap) { try { return await createImageBitmap(blob, { imageOrientation: 'from-image' }); } catch (e) { /* 다음 방법 */ } }
+    return new Promise((res, rej) => {
+      const i = new Image(); const u = URL.createObjectURL(blob);
+      i.onload = () => { URL.revokeObjectURL(u); res(i); };
+      i.onerror = () => { URL.revokeObjectURL(u); rej(new Error('사진을 읽지 못했습니다')); };
+      i.src = u;
+    });
+  }
   async function compress(file) {
-    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(file); });
-    const M = 1280; let w = img.naturalWidth, h = img.naturalHeight;
+    let img;
+    try { img = await decode(file); }
+    catch (e) {
+      if (!isHeic(file)) throw e;
+      await loadHeicLib();
+      const jpg = await window.heic2any({ blob: file, toType: 'image/jpeg', quality: 0.8 });
+      img = await decode(Array.isArray(jpg) ? jpg[0] : jpg);
+    }
+    const M = 1280; let w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+    if (!w || !h) throw new Error('사진 크기를 읽지 못했습니다');
     if (Math.max(w, h) > M) { const k = M / Math.max(w, h); w = Math.round(w * k); h = Math.round(h * k); }
     const c = document.createElement('canvas'); c.width = w; c.height = h;
-    c.getContext('2d').drawImage(img, 0, 0, w, h);
-    URL.revokeObjectURL(img.src);
-    return new Promise(res => c.toBlob(res, 'image/jpeg', 0.72));
+    const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h); ctx.drawImage(img, 0, 0, w, h);
+    if (img.close) img.close();
+    const out = await new Promise(res => c.toBlob(res, 'image/jpeg', 0.72));
+    if (!out) throw new Error('사진을 줄이지 못했습니다');
+    return out;
   }
+  // 아이폰은 화면에 붙지 않은 파일 선택 칸을 버려서 고른 사진이 사라질 수 있다 → 숨겨서 화면에 붙여 둠
   function pickPhotos() {
     return new Promise(res => {
-      const inp = document.createElement('input');
+      document.querySelectorAll('input.pick-input').forEach(x => x.remove()); // 지난번에 취소한 칸 정리
+      const inp = document.createElement('input'); inp.className = 'pick-input';
       inp.type = 'file'; inp.accept = 'image/*'; inp.multiple = true;
-      inp.onchange = async () => {
-        const ids = [];
-        for (const f of inp.files) ids.push(await API.putLocalPhoto(await compress(f)));
+      inp.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0';
+      document.body.appendChild(inp);
+      inp.addEventListener('change', async () => {
+        const files = Array.from(inp.files || []);
+        inp.remove();
+        if (!files.length) return res([]);
+        toast(files.length > 1 ? `사진 ${files.length}장 넣는 중` : '사진 넣는 중');
+        const ids = []; let bad = 0, why = '';
+        for (const f of files) {
+          try { ids.push(await API.putLocalPhoto(await compress(f))); }
+          catch (e) { bad++; why = /[가-힣]/.test(e.message || '') ? e.message : (isHeic(f) ? 'HEIC 사진을 읽지 못했습니다' : '사진 형식을 읽지 못했습니다'); }
+        }
+        if (bad) toast(`사진 ${bad}장을 넣지 못했습니다(${why}). 다른 사진을 고르거나 다시 찍어 주세요.`);
+        else toast(ids.length > 1 ? `사진 ${ids.length}장을 넣었습니다.` : '사진을 넣었습니다.');
         res(ids);
-      };
+      }, { once: true });
       inp.click();
     });
   }
