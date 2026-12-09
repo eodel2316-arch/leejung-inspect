@@ -105,8 +105,9 @@
   // 아이폰은 화면에 붙지 않은 파일 선택 칸을 버려서 고른 사진이 사라질 수 있다 → 숨겨서 화면에 붙여 둠
   // 사진 파일들을 줄여서 휴대폰(브라우저)에 넣고 참조 목록을 돌려줌
   async function ingestFiles(files) {
-    files = Array.from(files || []).filter(f => /^image\//.test(f.type) || isHeic(f));
-    if (!files.length) { return []; }
+    const all = Array.from(files || []);
+    files = all.filter(f => /^image\//.test(f.type) || isHeic(f) || /\.(jpe?g|png|gif|webp|bmp|hei[cf])$/i.test(f.name || ''));
+    if (!files.length) { if (all.length) toast('사진 파일(JPG·PNG 등)만 넣을 수 있습니다. ' + (all[0].name || '') + '은(는) 사진이 아닙니다.'); return []; }
     toast(files.length > 1 ? `사진 ${files.length}장 넣는 중` : '사진 넣는 중');
     const ids = []; let bad = 0, why = '';
     for (const f of files) {
