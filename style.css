@@ -228,3 +228,6 @@ button { cursor: pointer; }
 .account small { color: var(--mute); font-size: 12.5px; }
 .account .btn { margin-top: 10px; }
 .edit-note { margin: 8px 2px 0; padding: 10px 12px; background: #F4ECDA; color: #6B5313; border-radius: var(--r-ctl); font-size: 14px; }
+.pc-hint { margin: 10px 2px 0; font-size: 13px; color: var(--mute); }
+.it.drop-on, .pop.drop-on { outline: 2px dashed var(--gold); outline-offset: -4px; background: #FBF7EC; }
+#editBtn { margin-top: 16px; }

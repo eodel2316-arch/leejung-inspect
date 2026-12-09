@@ -103,6 +103,37 @@
     return out;
   }
   // 아이폰은 화면에 붙지 않은 파일 선택 칸을 버려서 고른 사진이 사라질 수 있다 → 숨겨서 화면에 붙여 둠
+  // 사진 파일들을 줄여서 휴대폰(브라우저)에 넣고 참조 목록을 돌려줌
+  async function ingestFiles(files) {
+    files = Array.from(files || []).filter(f => /^image\//.test(f.type) || isHeic(f));
+    if (!files.length) { return []; }
+    toast(files.length > 1 ? `사진 ${files.length}장 넣는 중` : '사진 넣는 중');
+    const ids = []; let bad = 0, why = '';
+    for (const f of files) {
+      try { ids.push(await API.putLocalPhoto(await compress(f))); }
+      catch (e) { bad++; why = /[가-힣]/.test((e && e.message) || '') ? e.message : (isHeic(f) ? 'HEIC 사진을 읽지 못했습니다' : '사진 형식을 읽지 못했습니다'); }
+    }
+    if (bad) toast(`사진 ${bad}장을 넣지 못했습니다(${why}). 다른 사진을 고르거나 다시 찍어 주세요.`);
+    else toast(ids.length > 1 ? `사진 ${ids.length}장을 넣었습니다.` : '사진을 넣었습니다.');
+    return ids;
+  }
+  const hasFiles = e => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+  // PC: 사진 파일을 끌어다 놓을 자리(zone)를 정함. onDrop(files, 놓은 칸)
+  function dropZone(root, selector, onDrop) {
+    let cur = null;
+    const mark = el => { if (cur && cur !== el) cur.classList.remove('drop-on'); cur = el; if (el) el.classList.add('drop-on'); };
+    root.addEventListener('dragover', e => { if (!hasFiles(e)) return; const z = selector ? e.target.closest(selector) : root; if (!z) return mark(null); e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; mark(z); });
+    root.addEventListener('dragleave', e => { if (cur && !cur.contains(e.relatedTarget)) mark(null); });
+    root.addEventListener('drop', e => {
+      if (!hasFiles(e)) return; const z = selector ? e.target.closest(selector) : root; mark(null);
+      if (!z) return; e.preventDefault(); e.stopPropagation(); onDrop(e.dataTransfer.files, z);
+    });
+  }
+  // 놓을 자리가 아닌 곳에 떨어뜨려도 브라우저가 사진을 열고 화면을 떠나지 않게
+  window.addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
+  window.addEventListener('drop', e => { if (hasFiles(e)) { e.preventDefault(); toast('사진은 항목 위에 놓아 주세요.'); } });
+  const isPc = window.matchMedia && matchMedia('(pointer: fine)').matches;
+
   function pickPhotos() {
     return new Promise(res => {
       document.querySelectorAll('input.pick-input').forEach(x => x.remove()); // 지난번에 취소한 칸 정리
@@ -113,16 +144,7 @@
       inp.addEventListener('change', async () => {
         const files = Array.from(inp.files || []);
         inp.remove();
-        if (!files.length) return res([]);
-        toast(files.length > 1 ? `사진 ${files.length}장 넣는 중` : '사진 넣는 중');
-        const ids = []; let bad = 0, why = '';
-        for (const f of files) {
-          try { ids.push(await API.putLocalPhoto(await compress(f))); }
-          catch (e) { bad++; why = /[가-힣]/.test((e && e.message) || '') ? e.message : (isHeic(f) ? 'HEIC 사진을 읽지 못했습니다' : '사진 형식을 읽지 못했습니다'); }
-        }
-        if (bad) toast(`사진 ${bad}장을 넣지 못했습니다(${why}). 다른 사진을 고르거나 다시 찍어 주세요.`);
-        else toast(ids.length > 1 ? `사진 ${ids.length}장을 넣었습니다.` : '사진을 넣었습니다.');
-        res(ids);
+        res(await ingestFiles(files));
       }, { once: true });
       inp.click();
     });
@@ -302,6 +324,7 @@
       <main class="page check">
         <p class="who-store">${esc(storeName(storeId))}</p>
         ${editId ? `<p class="edit-note">${fmtDateY(D.date)}에 제출한 점검을 고치는 중입니다. 다 고친 뒤 마무리에서 저장하세요.</p>` : ''}
+        ${isPc ? '<p class="pc-hint">PC에서는 사진 파일을 각 항목 위로 끌어다 놓으면 바로 들어갑니다.</p>' : ''}
         <details class="rules"><summary>채점 방법</summary><ul>${cl.rules.map(r => `<li>${esc(r)}</li>`).join('')}</ul></details>
         ${secs.map((sec, i) => `<section class="sec">
           <header class="sec-h"><h3>${esc(sec.name)}</h3><span id="sub${i}"></span></header>
@@ -330,6 +353,12 @@
     };
     const main = $app.querySelector('main');
     main.addEventListener('click', e => onItemClick(e, cl));
+    dropZone(main, '.it', async (files, el) => {
+      const no = el.id.slice(2); const it = cl.items.find(x => String(x.no) === no); if (!it) return;
+      const ids = await ingestFiles(files); if (!ids.length) return;
+      const s = st(no); s.photos = (s.photos || []).concat(ids); ids.forEach(r => uploadBg(r, Number(no)));
+      renderItem(cl, it); renderProgress(cl); saveSoon();
+    });
     main.addEventListener('input', e => { const no = e.target.dataset.note; if (!no) return; st(no).note = e.target.value; saveSoon(); });
   }
   function st(no) { return D.items[no] || (D.items[no] = { done: false, light: 0, big: 0, level: null, note: '', photos: [] }); }
@@ -530,6 +559,7 @@
         <dt>점장 확인</dt><dd>${x.confirmedAt ? `<span class="ok">${ICON.check}${esc(x.confirmedBy)}</span> <small>${fmtTime(x.confirmedAt)}</small>` : '<button class="btn-sm" data-act="confirm">확인하기</button>'}</dd>
         ${ded.length ? `<dt>조치 기한</dt><dd>${fmtDateY(x.dueDate) || '없음'}</dd>` : ''}
       </dl>
+      <button class="btn btn-line" data-act="edit" id="editBtn">점검 수정</button>
       <h2 class="h2">구분별 점수</h2>
       <div class="sheet bars">${secs.map(sec => { const v = (x.subs || {})[sec.name] || 0; return `
         <div class="bar-r"><span>${esc(sec.name)}</span><span class="bar-l"><i class="${v === sec.max ? 'full' : ''}" style="width:${v / sec.max * 100}%"></i></span><b>${num(v)}<small>/${sec.max}</small></b></div>`; }).join('')}</div>
@@ -543,11 +573,10 @@
         <button class="btn btn-line" data-act="excel">엑셀로 받기</button>
         ${x.summaryImage ? '<button class="btn btn-line" data-act="img">결과 그림 저장</button>' : ''}
       </div>
-      <button class="btn btn-line" data-act="edit" id="editBtn">점검 내용 고치기</button>
       ${s.role === 'hq' ? '<button class="btn btn-quiet" data-act="remove">이 점검 지우기</button>' : ''}
     </main>`;
     fillPhotos($app);
-    API.loadDraft('edit:' + x.id).then(dr => { const b = document.getElementById('editBtn'); if (dr && b) b.textContent = '고치던 내용 이어서 하기'; });
+    API.loadDraft('edit:' + x.id).then(dr => { const b = document.getElementById('editBtn'); if (dr && b) b.textContent = '점검 수정 이어서 하기'; });
     $app.querySelector('main').onclick = async e => {
       const b = e.target.closest('[data-act]'); if (!b) return;
       const act = b.dataset.act;
@@ -587,15 +616,15 @@
     dlg.innerHTML = `<div class="pop" role="dialog" aria-label="조치 완료 올리기"><h3>${esc(it.title)}</h3><p class="pop-s">조치한 뒤 모습을 찍어 올려 주세요.</p>
       <div id="fxPh"></div>
       <button class="btn btn-line" id="fxAdd">${ICON.camera} 조치 후 사진 넣기</button>
+      ${isPc ? '<p class="pc-hint">사진 파일을 이 창 위로 끌어다 놓아도 됩니다.</p>' : ''}
       <label class="fld"><span>조치 내용</span><textarea id="fxNote" rows="3"></textarea></label>
       <label class="fld"><span>조치한 사람</span><input id="fxBy" value="${esc(localStorage.getItem('inspect.manager') || '')}"></label>
       <div class="actions"><button class="btn btn-line" id="fxCancel">취소</button><button class="btn btn-main" id="fxSave">올리기</button></div></div>`;
     document.body.appendChild(dlg);
     const draw = () => { dlg.querySelector('#fxPh').innerHTML = photoStrip(photos); fillPhotos(dlg); };
-    dlg.querySelector('#fxAdd').onclick = async () => {
-      const ids = await pickPhotos(); photos = photos.concat(ids); draw();
-      ids.forEach(r => API.uploadPhoto(r, { inspectionId: x.id, storeId: x.storeId, no, kind: 'after' }).catch(() => {})); // 미리 올림
-    };
+    const addFix = ids => { photos = photos.concat(ids); draw(); ids.forEach(r => API.uploadPhoto(r, { inspectionId: x.id, storeId: x.storeId, no, kind: 'after' }).catch(() => {})); }; // 미리 올림
+    dlg.querySelector('#fxAdd').onclick = async () => addFix(await pickPhotos());
+    dropZone(dlg.querySelector('.pop'), null, async files => addFix(await ingestFiles(files)));
     dlg.querySelector('#fxCancel').onclick = async () => { for (const p of photos) await API.deleteLocalPhoto(p); dlg.remove(); };
     dlg.querySelector('#fxSave').onclick = async e => {
       const by = dlg.querySelector('#fxBy').value.trim(); const note = dlg.querySelector('#fxNote').value.trim();
@@ -729,5 +758,14 @@
   window.APP = { CL, itemScore, grade, sections, deducted, storeName, num, downloadBlob, fmtDate };
   route();
 
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloaded) return; // 처음 설치 때는 그대로
+      if (D) return toast('새 버전이 있습니다. 점검을 마친 뒤 앱을 다시 열어 주세요.');
+      reloaded = true; location.reload();
+    });
+    navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
+  }
 })();
