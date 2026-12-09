@@ -231,3 +231,4 @@ button { cursor: pointer; }
 .pc-hint { margin: 10px 2px 0; font-size: 13px; color: var(--mute); }
 .it.drop-on, .pop.drop-on { outline: 2px dashed var(--gold); outline-offset: -4px; background: #FBF7EC; }
 #editBtn { margin-top: 16px; }
+.it.is-active { box-shadow: inset 3px 0 0 var(--gold); }

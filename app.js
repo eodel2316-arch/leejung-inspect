@@ -117,8 +117,34 @@
     else toast(ids.length > 1 ? `사진 ${ids.length}장을 넣었습니다.` : '사진을 넣었습니다.');
     return ids;
   }
-  const hasFiles = e => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
-  // PC: 사진 파일을 끌어다 놓을 자리(zone)를 정함. onDrop(files, 놓은 칸)
+  const IMG_TYPES = ['Files', 'text/uri-list', 'text/html'];
+  const hasFiles = e => e.dataTransfer && Array.from(e.dataTransfer.types || []).some(t => IMG_TYPES.includes(t));
+  // 끌어다 놓기·붙여넣기 내용에서 사진 파일을 꺼냄. 파일이 없으면 그림 주소를 받아 와 파일로 만듦.
+  function grabTransfer(dt) { // 이벤트 안에서 바로 읽어야 하는 것만 먼저 꺼냄
+    const files = Array.from(dt.files || []);
+    if (!files.length) for (const it of Array.from(dt.items || [])) if (it.kind === 'file') { const f = it.getAsFile(); if (f) files.push(f); }
+    let html = '', uri = '';
+    try { html = dt.getData('text/html') || ''; uri = dt.getData('text/uri-list') || ''; } catch (e) { /* 무시 */ }
+    return { files, html, uri };
+  }
+  async function transferToFiles(g) {
+    if (g.files.length) return g.files;
+    const urls = [];
+    const m = /<img[^>]+src=["']([^"']+)["']/i.exec(g.html); if (m) urls.push(m[1].replace(/&amp;/g, '&'));
+    for (const u of g.uri.split(/\r?\n/)) if (u && !u.startsWith('#')) urls.push(u.trim());
+    const out = [];
+    for (const u of urls) {
+      try { const b = await (await fetch(u)).blob(); if (/^image\//.test(b.type)) out.push(new File([b], 'photo', { type: b.type })); } catch (e) { /* 막힌 주소 */ }
+      if (out.length) break;
+    }
+    return out;
+  }
+  async function addFromTransfer(g, onFiles) {
+    const files = await transferToFiles(g);
+    if (!files.length) return toast('사진을 읽지 못했습니다. 카톡 사진은 사진에서 오른쪽 클릭 → 복사한 뒤, 넣을 항목을 누르고 Ctrl+V로 붙여넣어 보세요.');
+    onFiles(files);
+  }
+  // PC: 사진을 끌어다 놓을 자리(zone)를 정함. onDrop(files, 놓은 칸)
   function dropZone(root, selector, onDrop) {
     let cur = null;
     const mark = el => { if (cur && cur !== el) cur.classList.remove('drop-on'); cur = el; if (el) el.classList.add('drop-on'); };
@@ -126,12 +152,24 @@
     root.addEventListener('dragleave', e => { if (cur && !cur.contains(e.relatedTarget)) mark(null); });
     root.addEventListener('drop', e => {
       if (!hasFiles(e)) return; const z = selector ? e.target.closest(selector) : root; mark(null);
-      if (!z) return; e.preventDefault(); e.stopPropagation(); onDrop(e.dataTransfer.files, z);
+      if (!z) return; e.preventDefault(); e.stopPropagation();
+      addFromTransfer(grabTransfer(e.dataTransfer), files => onDrop(files, z));
     });
   }
   // 놓을 자리가 아닌 곳에 떨어뜨려도 브라우저가 사진을 열고 화면을 떠나지 않게
   window.addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
   window.addEventListener('drop', e => { if (hasFiles(e)) { e.preventDefault(); toast('사진은 항목 위에 놓아 주세요.'); } });
+  // 복사한 사진 붙여넣기(Ctrl+V): 지금 열린 화면이 정한 곳으로 보냄
+  let pasteTarget = null; // (files) => void
+  document.addEventListener('paste', e => {
+    if (!e.clipboardData) return;
+    const g = grabTransfer(e.clipboardData);
+    const looksImage = g.files.some(f => /^image\//.test(f.type)) || /<img/i.test(g.html);
+    if (!looksImage) return; // 글자 붙여넣기는 그대로
+    e.preventDefault();
+    if (!pasteTarget) return toast('사진을 넣을 곳이 없는 화면입니다.');
+    addFromTransfer(g, pasteTarget);
+  });
   const isPc = window.matchMedia && matchMedia('(pointer: fine)').matches;
 
   function pickPhotos() {
@@ -324,7 +362,7 @@
       <main class="page check">
         <p class="who-store">${esc(storeName(storeId))}</p>
         ${editId ? `<p class="edit-note">${fmtDateY(D.date)}에 제출한 점검을 고치는 중입니다. 다 고친 뒤 마무리에서 저장하세요.</p>` : ''}
-        ${isPc ? '<p class="pc-hint">PC에서는 사진 파일을 각 항목 위로 끌어다 놓으면 바로 들어갑니다.</p>' : ''}
+        ${isPc ? '<p class="pc-hint">PC에서는 사진을 항목 위로 끌어다 놓거나, 카톡 등에서 사진을 복사한 뒤 넣을 항목을 누르고 Ctrl+V로 붙여넣으면 들어갑니다.</p>' : ''}
         <details class="rules"><summary>채점 방법</summary><ul>${cl.rules.map(r => `<li>${esc(r)}</li>`).join('')}</ul></details>
         ${secs.map((sec, i) => `<section class="sec">
           <header class="sec-h"><h3>${esc(sec.name)}</h3><span id="sub${i}"></span></header>
@@ -353,12 +391,19 @@
     };
     const main = $app.querySelector('main');
     main.addEventListener('click', e => onItemClick(e, cl));
-    dropZone(main, '.it', async (files, el) => {
+    const addToItem = async (files, el) => {
       const no = el.id.slice(2); const it = cl.items.find(x => String(x.no) === no); if (!it) return;
       const ids = await ingestFiles(files); if (!ids.length) return;
       const s = st(no); s.photos = (s.photos || []).concat(ids); ids.forEach(r => uploadBg(r, Number(no)));
-      renderItem(cl, it); renderProgress(cl); saveSoon();
-    });
+      renderItem(cl, it); renderProgress(cl); saveSoon(); setActive(document.getElementById('it' + no));
+    };
+    dropZone(main, '.it', addToItem);
+    // 붙여넣기는 마지막으로 누른 항목에 들어감
+    let active = null;
+    const setActive = el => { if (active && active !== el) active.classList.remove('is-active'); active = el; if (el) el.classList.add('is-active'); };
+    main.addEventListener('pointerdown', e => { const it = e.target.closest('.it'); if (it) setActive(it); });
+    main.addEventListener('focusin', e => { const it = e.target.closest('.it'); if (it) setActive(it); });
+    pasteTarget = files => { if (!active || !document.body.contains(active)) return toast('사진을 넣을 항목을 먼저 누른 뒤 Ctrl+V로 붙여넣어 주세요.'); addToItem(files, active); };
     main.addEventListener('input', e => { const no = e.target.dataset.note; if (!no) return; st(no).note = e.target.value; saveSoon(); });
   }
   function st(no) { return D.items[no] || (D.items[no] = { done: false, light: 0, big: 0, level: null, note: '', photos: [] }); }
@@ -616,7 +661,7 @@
     dlg.innerHTML = `<div class="pop" role="dialog" aria-label="조치 완료 올리기"><h3>${esc(it.title)}</h3><p class="pop-s">조치한 뒤 모습을 찍어 올려 주세요.</p>
       <div id="fxPh"></div>
       <button class="btn btn-line" id="fxAdd">${ICON.camera} 조치 후 사진 넣기</button>
-      ${isPc ? '<p class="pc-hint">사진 파일을 이 창 위로 끌어다 놓아도 됩니다.</p>' : ''}
+      ${isPc ? '<p class="pc-hint">사진을 이 창 위로 끌어다 놓거나, 복사한 사진을 Ctrl+V로 붙여넣어도 됩니다.</p>' : ''}
       <label class="fld"><span>조치 내용</span><textarea id="fxNote" rows="3"></textarea></label>
       <label class="fld"><span>조치한 사람</span><input id="fxBy" value="${esc(localStorage.getItem('inspect.manager') || '')}"></label>
       <div class="actions"><button class="btn btn-line" id="fxCancel">취소</button><button class="btn btn-main" id="fxSave">올리기</button></div></div>`;
@@ -625,7 +670,9 @@
     const addFix = ids => { photos = photos.concat(ids); draw(); ids.forEach(r => API.uploadPhoto(r, { inspectionId: x.id, storeId: x.storeId, no, kind: 'after' }).catch(() => {})); }; // 미리 올림
     dlg.querySelector('#fxAdd').onclick = async () => addFix(await pickPhotos());
     dropZone(dlg.querySelector('.pop'), null, async files => addFix(await ingestFiles(files)));
-    dlg.querySelector('#fxCancel').onclick = async () => { for (const p of photos) await API.deleteLocalPhoto(p); dlg.remove(); };
+    const prevPaste = pasteTarget; pasteTarget = async files => addFix(await ingestFiles(files));
+    const closeDlg = () => { pasteTarget = prevPaste; dlg.remove(); };
+    dlg.querySelector('#fxCancel').onclick = async () => { for (const p of photos) await API.deleteLocalPhoto(p); closeDlg(); };
     dlg.querySelector('#fxSave').onclick = async e => {
       const by = dlg.querySelector('#fxBy').value.trim(); const note = dlg.querySelector('#fxNote').value.trim();
       if (!photos.length) return toast('조치 후 사진을 넣어 주세요.');
@@ -636,7 +683,7 @@
         for (const p of photos) await API.deleteLocalPhoto(p);
         localStorage.setItem('inspect.manager', by);
         const nx = await API.fix(x.id, no, { photos: up, note, by, at: new Date().toISOString() });
-        dlg.remove(); toast('조치 완료를 올렸습니다.'); renderResult(nx);
+        closeDlg(); toast('조치 완료를 올렸습니다.'); renderResult(nx);
       } catch (er) { toast(er.message); e.target.disabled = false; e.target.textContent = '올리기'; }
     };
   }
@@ -738,7 +785,7 @@
 
   // ---------- 길 찾기 ----------
   async function route() {
-    routeSeq++;
+    routeSeq++; pasteTarget = null;
     window.scrollTo(0, 0);
     const s = API.session();
     const h = location.hash.replace(/^#\/?/, '').split('/');
