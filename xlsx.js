@@ -50,8 +50,36 @@
         ws.getCell('I' + it.row).value = noteText(cl, v);
       }
       ws.getCell('A39').value = '특이사항 : ' + (x.notes || '') + (x.dueDate ? '   / 조치 기한 : ' + korDate(x.dueDate) : '');
+      ws.getCell('A39').alignment = { wrapText: true, vertical: 'top' };
+      try { ws.mergeCells('A39:I39'); } catch (e) { /* 이미 합쳐짐 */ }
+      ws.getRow(39).height = Math.min(200, 18 * Math.max(2, Math.ceil(String(ws.getCell('A39').value).length / 60)));
+      ws.pageSetup.printArea = 'A1:I39'; // 인쇄할 때 특이사항·조치 기한이 빠지지 않게
     }
+    fillResults(ws, x.type);
     await save(wb, `${store}_${cl.name}_${x.date}.xlsx`);
+  }
+  // 양식의 합계·소계·등급 수식은 그대로 두고 결과도 함께 적음(휴대폰 미리보기·다시 계산 안 하는 프로그램에서도 점수가 보이게)
+  function fillResults(ws, type) {
+    const num = a => { const v = ws.getCell(a).value; return typeof v === 'number' ? v : (v && typeof v.result === 'number' ? v.result : null); };
+    const sum = (col, a, b) => { let t = 0, n = 0; for (let r = a; r <= b; r++) { const v = num(col + r); if (v != null) { t += v; n++; } } return { t: Math.round(t * 10) / 10, n }; };
+    const gr = t => t >= 90 ? 'A (우수)' : t >= 80 ? 'B (양호)' : t >= 70 ? 'C (보통)' : 'D (개선 필요)';
+    ws.eachRow(row => row.eachCell(c => {
+      const f = c.formula || (c.value && c.value.formula); if (!f || c.value && c.value.sharedFormula) return;
+      const m = /^IF\(COUNT\(([A-Z])(\d+):[A-Z](\d+)\)=0,"",SUM\([A-Z]\d+:[A-Z]\d+\)\)$/.exec(f) || /^SUM\(([A-Z])(\d+):[A-Z](\d+)\)$/.exec(f);
+      if (m) { const s = sum(m[1], +m[2], +m[3]); c.value = { formula: f, result: s.n ? s.t : '' }; }
+    }));
+    if (type === 'mood') {
+      const t = sum('H', 6, 29);
+      ws.getCell('H30').value = { formula: 'IF(COUNT(H6:H29)=0,"",SUM(H6:H29))', result: t.t };
+      ws.getCell('G3').value = { formula: 'H30', result: t.t };
+      const f = ws.getCell('I3').formula; if (f) ws.getCell('I3').value = { formula: f, result: gr(t.t) };
+    } else {
+      const t = sum('G', 6, 27);
+      ws.getCell('G28').value = { formula: 'SUM(G6:G27)', result: t.t };
+      const f28 = ws.getCell('H28').formula; if (f28) ws.getCell('H28').value = { formula: f28, result: t.t + '점' };
+      ws.getCell('G3').value = { formula: 'H28', result: t.t + '점' };
+      const f = ws.getCell('I3').formula; if (f) ws.getCell('I3').value = { formula: f, result: gr(t.t) };
+    }
   }
   function noteText(cl, v) {
     const p = [];

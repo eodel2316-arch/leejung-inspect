@@ -66,14 +66,18 @@
     localStorage.removeItem('inspect.session'); sessionStorage.removeItem('inspect.session');
     if (s) (remember === false ? sessionStorage : localStorage).setItem('inspect.session', JSON.stringify(s));
     else localStorage.removeItem('inspect.list');
+    if (s && localStorage.getItem('inspect.listOwner') !== s.role + ':' + (s.storeId || '')) localStorage.removeItem('inspect.list'); // 다른 계정으로 로그인
   }
 
   // ---- 휴대폰 저장본(목록) ----
+  // 목록 저장본에는 주인(본사/매장)을 같이 적어, 같은 휴대폰에서 다른 계정으로 들어오면 앞 사람 목록을 안 보여 줌
+  const owner = () => { const s = session(); return s ? s.role + ':' + (s.storeId || '') : ''; };
   function cachedList() {
+    if (!owner() || localStorage.getItem('inspect.listOwner') !== owner()) return null;
     try { return JSON.parse(localStorage.getItem('inspect.list') || 'null'); } catch (e) { return null; }
   }
   function putCache(list) {
-    try { localStorage.setItem('inspect.list', JSON.stringify(list)); } catch (e) { /* 꽉 차면 저장 안 함 */ }
+    try { localStorage.setItem('inspect.list', JSON.stringify(list)); localStorage.setItem('inspect.listOwner', owner()); } catch (e) { /* 꽉 차면 저장 안 함 */ }
   }
   function upsertCache(x) {
     if (!x) return;
@@ -95,7 +99,7 @@
     try {
       r = await fetch(CFG.API_URL, { method: 'POST', body, headers: { 'Content-Type': 'text/plain;charset=utf-8' }, signal: ctl ? ctl.signal : undefined });
     } catch (e) {
-      if (e && e.name === 'AbortError') throw new Error('응답이 너무 늦습니다. 신호가 좋은 곳에서 다시 눌러 주세요.');
+      if (e && e.name === 'AbortError') { const er = new Error('응답이 너무 늦습니다. 신호가 좋은 곳에서 다시 눌러 주세요.'); er.code = 'TIMEOUT'; throw er; }
       throw new Error('인터넷에 연결되지 않았습니다. 연결을 확인하고 다시 눌러 주세요.');
     } finally { if (timer) clearTimeout(timer); }
     let j;
@@ -103,7 +107,8 @@
     catch (e) { throw new Error('저장소가 잠시 응답하지 않습니다. 1~2분 뒤 다시 눌러 주세요.'); } // 구글 쪽 일시 오류(글 대신 오류 화면이 옴)
     if (!j.ok) {
       if (j.code === 'AUTH') { setSession(null); setTimeout(() => location.reload(), 1500); }
-      throw new Error(j.error || '저장소에서 오류가 났습니다.');
+      const msg = /[가-힣]/.test(j.error || '') ? j.error : '저장소에서 오류가 났습니다. 잠시 뒤 다시 눌러 주세요.';
+      const er = new Error(msg); er.code = j.code; throw er;
     }
     return j;
   }
@@ -222,7 +227,7 @@
         x = await idbGet('inspections', id);
         x.confirmedAt = new Date().toISOString(); x.confirmedBy = name;
         await idbPut('inspections', id, x);
-      } else x = (await call('confirm', { id, name })).inspection;
+      } else { const j = await call('confirm', { id, name }); x = j.inspection; if (j.already) x = Object.assign({}, x, { _already: true }); }
       upsertCache(x); return x;
     },
 
@@ -232,7 +237,7 @@
         x = await idbGet('inspections', id);
         x.items[no].fix = fix;
         await idbPut('inspections', id, x);
-      } else x = (await call('fix', { id, no, fix })).inspection;
+      } else { const j = await call('fix', { id, no, fix }); x = j.inspection; if (j.already) x = Object.assign({}, x, { _already: true }); }
       upsertCache(x); return x;
     },
 

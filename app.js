@@ -70,7 +70,8 @@
     if (window.heic2any) return Promise.resolve();
     return heicLib || (heicLib = new Promise((res, rej) => {
       const s = document.createElement('script'); s.src = 'https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js';
-      s.onload = res; s.onerror = () => { heicLib = null; rej(new Error('HEIC 변환 도구를 받지 못했습니다')); };
+      const tm = setTimeout(() => { heicLib = null; s.remove(); rej(new Error('HEIC 변환 도구를 받지 못했습니다(신호 약함)')); }, 20000);
+      s.onload = () => { clearTimeout(tm); res(); }; s.onerror = () => { clearTimeout(tm); heicLib = null; rej(new Error('HEIC 변환 도구를 받지 못했습니다')); };
       document.head.appendChild(s);
     }));
   }
@@ -283,8 +284,8 @@
         const dr = await API.loadDraft(sid + ':' + t);
         const sm = dr ? summarize(CL[t], dr.items) : null;
         parts.push(`<button class="start start-${t}" data-start="${t}">
-          <span class="start-t">${esc(CL[t].name)}</span>
-          <span class="start-s">${sm && sm.done ? `이어서 하기 <b>${sm.done}/${sm.count}</b>` : `${CL[t].items.length}개 항목`}</span>
+          <span class="start-t">${hq ? esc(storeName(sid)) + ' ' : ''}${esc(CL[t].name)}</span>
+          <span class="start-s">${sm && sm.done ? `${dr.date && dr.date !== today() ? esc(fmtDate(dr.date)) + '에 쓰던 점검 ' : ''}이어서 하기 <b>${sm.done}/${sm.count}</b>` : `${CL[t].items.length}개 항목`}</span>
         </button>`);
       }
       box.innerHTML = parts.join('');
@@ -315,7 +316,9 @@
 
   // ---------- 점검 화면 ----------
   let D = null, saveTimer = null;
-  function saveSoon() { clearTimeout(saveTimer); const d = D; saveTimer = setTimeout(() => { if (d && d === D) API.saveDraft(d.key, d); }, 300); }
+  let saveWarned = false;
+  const saveFail = () => { if (!saveWarned) { saveWarned = true; toast('이 휴대폰에 점검 내용을 저장하지 못했습니다. 저장 공간을 비우거나 앱을 다시 열어 주세요.'); setTimeout(() => { saveWarned = false; }, 60000); } };
+  function saveSoon() { clearTimeout(saveTimer); const d = D; saveTimer = setTimeout(() => { if (d && d === D) API.saveDraft(d.key, d).catch(saveFail); }, 300); }
   // 다른 앱으로 넘어가거나 화면을 끄면 기다리지 않고 바로 저장(휴대폰이 앱을 정리해도 마지막 입력이 남게)
   const flushDraft = () => { if (D && saveTimer) { clearTimeout(saveTimer); saveTimer = null; API.saveDraftNow(D.key, D); } };
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushDraft(); });
@@ -323,17 +326,36 @@
   const newId = (type, storeId) => type + '-' + today().replace(/-/g, '') + '-' + storeId + '-' + API.uid().slice(-4);
   // 사진은 찍자마자 뒤에서 올려 둔다(제출할 때 기다리지 않게)
   function uploadBg(ref, no) {
-    const d = D;
+    const d = D; if (!d) return;
     API.uploadPhoto(ref, { inspectionId: d.id, storeId: d.storeId, no, kind: 'before' })
-      .then(g => { d.up = d.up || {}; d.up[ref] = g; if (d === D) saveSoon(); else API.saveDraft(d.key, d); })
+      .then(async g => {
+        if (d.finished) return; // 지웠거나 이미 제출한 점검은 되살리지 않음
+        d.up = d.up || {}; d.up[ref] = g;
+        if (D && D.key === d.key && D.id === d.id) { D.up = D.up || {}; D.up[ref] = g; saveSoon(); return; }
+        const cur = await API.loadDraft(d.key); // 다른 화면에 있으면 저장된 초안에 사진 주소만 넣음
+        if (cur && cur.id === d.id) { cur.up = cur.up || {}; cur.up[ref] = g; await API.saveDraft(d.key, cur); }
+      })
       .catch(() => { /* 제출할 때 다시 올림 */ });
+  }
+  // 사진을 줄이는 동안 화면이 바뀌었을 수 있으니, 다 줄인 뒤 같은 점검을 다시 찾아 붙임
+  function attachPhotos(key0, id0, no, ids, cl) {
+    if (!ids.length) return;
+    if (!D || D.key !== key0 || D.id !== id0 || D.finished) {
+      ids.forEach(r => API.deleteLocalPhoto(r));
+      return toast(`사진 ${ids.length}장이 들어가지 않았습니다(그사이 점검이 제출되거나 바뀜). 점검 수정에서 다시 넣어 주세요.`);
+    }
+    const s = st(no); s.photos = (s.photos || []).concat(ids); ids.forEach(r => uploadBg(r, Number(no)));
+    const it = cl.items.find(x => String(x.no) === String(no));
+    if (document.getElementById('it' + no)) { renderItem(cl, it); renderProgress(cl); }
+    saveSoon();
   }
 
   const draftKey = (type, storeId, editId) => editId ? 'edit:' + editId : storeId + ':' + type;
   const checkPath = (type, storeId, editId) => '#/check/' + type + '/' + storeId + (editId ? '/' + encodeURIComponent(editId) : '');
   // 제출한 점검을 고치기: 저장된 답을 초안으로 되살려 같은 점검 화면에서 고친다
   async function startEdit(id) {
-    const x = API.cachedGet(id) || await API.get(id).catch(() => null);
+    let x = await API.get(id).catch(() => null); // 다른 사람이 올린 조치·수정을 놓치지 않게 저장소 최신본부터
+    if (!x) { x = API.cachedGet(id); if (x) toast('신호가 약해 이 휴대폰에 저장된 내용으로 엽니다. 최신이 아닐 수 있습니다.'); }
     if (!x) { toast('기록을 찾지 못했습니다.'); return go('#/'); }
     const key = 'edit:' + id;
     if (!(await API.loadDraft(key))) {
@@ -344,7 +366,7 @@
       }
       await API.saveDraft(key, { key, id: x.id, editOf: x.id, type: x.type, storeId: x.storeId, by: x.by, date: x.date, items, fixes,
         inspector: x.inspector, editedBy: localStorage.getItem('inspect.inspector') || '', notes: x.notes || '', dueDate: x.dueDate || '',
-        startedAt: x.startedAt, origTotal: x.total, up: {} });
+        startedAt: x.startedAt, origTotal: x.total, up: {}, baseRev: x.editedAt || x.submittedAt });
     }
     go(checkPath(x.type, x.storeId, id));
   }
@@ -391,16 +413,17 @@
     };
     document.getElementById('discard').onclick = async () => {
       if (!confirm(editId ? '고친 내용을 버릴까요? 제출한 점검은 그대로 남습니다.' : '쓰던 점검을 지울까요? 되돌릴 수 없습니다.')) return;
+      D.finished = true;
       for (const st of Object.values(D.items)) for (const p of (st.photos || [])) await API.deleteLocalPhoto(p);
       clearTimeout(saveTimer); await API.deleteDraft(key); D = null; go(back);
     };
     const main = $app.querySelector('main');
     main.addEventListener('click', e => onItemClick(e, cl));
     const addToItem = async (files, el) => {
-      const no = el.id.slice(2); const it = cl.items.find(x => String(x.no) === no); if (!it) return;
+      const no = el.id.slice(2); const it = cl.items.find(x => String(x.no) === no); if (!it || !D) return;
+      const key0 = D.key, id0 = D.id;
       const ids = await ingestFiles(files); if (!ids.length) return;
-      const s = st(no); s.photos = (s.photos || []).concat(ids); ids.forEach(r => uploadBg(r, Number(no)));
-      renderItem(cl, it); renderProgress(cl); saveSoon(); setActive(document.getElementById('it' + no));
+      attachPhotos(key0, id0, no, ids, cl); const el2 = document.getElementById('it' + no); if (el2) setActive(el2);
     };
     dropZone(main, '.it', addToItem);
     // 붙여넣기는 마지막으로 누른 항목에 들어감
@@ -469,12 +492,18 @@
     const no = b.dataset.no || (b.closest('.it') && b.closest('.it').id.slice(2));
     if (!no) return;
     const it = cl.items.find(x => String(x.no) === String(no)); const s = st(no);
-    if (act === 'good') { s.done = true; s.light = 0; s.big = 0; }
-    else if (act === 'light') { s.done = true; s.light = (s.light || 0) + 1; }
-    else if (act === 'big') { s.done = true; s.big = (s.big || 0) + 1; }
-    else if (act === 'undo') { if (s.big) s.big--; else if (s.light) s.light--; }
+    if (act === 'good') {
+      if ((s.light || 0) + (s.big || 0) && !confirm(`이 항목의 감점 ${(s.light || 0) + (s.big || 0)}건을 모두 지우고 '문제 없음'으로 할까요?`)) return;
+      s.done = true; s.light = 0; s.big = 0; s.seq = [];
+    }
+    else if (act === 'light') { s.done = true; s.light = (s.light || 0) + 1; s.seq = (s.seq || []).concat('l'); }
+    else if (act === 'big') { s.done = true; s.big = (s.big || 0) + 1; s.seq = (s.seq || []).concat('b'); }
+    else if (act === 'undo') { // 방금 누른 감점부터 하나 취소
+      const last = (s.seq || []).pop();
+      if (last === 'l' && s.light) s.light--; else if (last === 'b' && s.big) s.big--; else if (s.big) s.big--; else if (s.light) s.light--;
+    }
     else if (act === 'lv') { s.done = true; s.level = b.dataset.lv; }
-    else if (act === 'photo') { const ids = await pickPhotos(); s.photos = (s.photos || []).concat(ids); ids.forEach(r => uploadBg(r, Number(no))); }
+    else if (act === 'photo') { const key0 = D.key, id0 = D.id; const ids = await pickPhotos(); return attachPhotos(key0, id0, no, ids, cl); }
     else if (act === 'delphoto') { if (!confirm('이 사진을 뺄까요?')) return; s.photos = s.photos.filter(p => p !== b.dataset.ref); await API.deleteLocalPhoto(b.dataset.ref); }
     if (cl.scoring === 'deduct' && (act === 'light' || act === 'big') && it.max - (s.light || 0) - 3 * (s.big || 0) < 0) toast('이미 0점입니다. 0점 아래로는 내려가지 않습니다.');
     renderItem(cl, it); renderProgress(cl); saveSoon();
@@ -482,15 +511,22 @@
 
   // ---------- 마무리·제출 ----------
   async function viewFinish(type, storeId, editId) {
+    const ss = API.session(); if (ss.role === 'store' && storeId !== ss.storeId) return go('#/');
     const cl = CL[type]; const key = draftKey(type, storeId, editId);
     D = await API.loadDraft(key); if (!D) return go(editId ? '#/r/' + encodeURIComponent(editId) : '#/');
     const sm = summarize(cl, D.items);
     const ded = cl.items.filter(it => { const sc = itemScore(cl, it, D.items[it.no]); return sc != null && sc < it.max; });
+    const submitLabel = editId ? '고친 내용 저장' : `${storeName(storeId)} ${cl.name} 제출하기`; // 매장을 잘못 골랐는지 제출 직전에 보이게
+    const dedList = ded.map(it => { const v = D.items[it.no] || {};
+      const why = cl.scoring === 'deduct' ? [v.light ? `−1 ${v.light}번` : '', v.big ? `−3 ${v.big}번` : ''].filter(Boolean).join(', ') : (v.level === 'half' ? '일부만' : '안 지켜짐');
+      return `<li><b>${it.no}</b> ${esc(it.title)} <small>${esc(why)} · ${num(itemScore(cl, it, v))}/${it.max}점</small></li>`; }).join('');
     $app.innerHTML = bar(editId ? '고친 내용 저장' : '마무리', checkPath(type, storeId, editId)) + `<main class="page">
       ${seal(sm.total, `${esc(storeName(storeId))} ${esc(cl.name)}`, editId && D.origTotal != null && D.origTotal !== sm.total ? `처음 ${num(D.origTotal)}점에서 바뀜` : (ded.length ? `감점 항목 ${ded.length}개` : '감점 없음'))}
       ${sm.critical.length ? `<p class="alert">중요도 상 항목 ${sm.critical.length}개가 0점입니다. 오늘 바로 조치가 필요합니다.</p>` : ''}
+      ${ded.length ? `<details class="rules ded-list" open><summary>감점 항목 ${ded.length}개</summary><ul>${dedList}</ul></details>` : ''}
       <div class="form">
         <label class="fld"><span>점검일</span><input id="fDate" type="date" value="${esc(D.date)}"></label>
+        ${!editId && D.date && D.date !== today() ? `<p class="alert">오늘은 ${fmtDateY(today())}입니다. 점검일(${fmtDateY(D.date)})이 맞는지 확인하세요.</p>` : ''}
         <label class="fld"><span>점검자 이름</span><input id="fName" maxlength="30" value="${esc(D.inspector)}" autocomplete="name"></label>
         ${editId ? `<label class="fld"><span>고친 사람</span><input id="fEditor" maxlength="30" value="${esc(D.editedBy || '')}" autocomplete="name"></label>` : ''}
         <div class="fld"><span>점검 구분</span><div class="seg2">
@@ -499,7 +535,7 @@
         <label class="fld"><span>특이사항</span><textarea id="fNotes" rows="4" maxlength="3000">${esc(D.notes)}</textarea></label>
         <label class="fld"><span>조치 기한${ded.length ? '' : ' (감점이 없으면 비워도 됩니다)'}</span><input id="fDue" type="date" value="${esc(D.dueDate)}"></label>
       </div>
-      <button class="btn btn-main" id="fSubmit">${editId ? '고친 내용 저장' : '제출하기'}</button>
+      <button class="btn btn-main" id="fSubmit">${esc(submitLabel)}</button>
       <p class="hint">${editId ? '저장하면 점장 확인을 다시 받아야 합니다. 이미 올린 조치 후 사진은 그 항목이 아직 감점이면 그대로 남습니다.' : '제출하면 점장님이 확인 버튼을 누르고, 감점 항목마다 조치 후 사진을 올립니다.'}</p>
     </main>`;
     const sync = () => {
@@ -518,10 +554,27 @@
       if (!D.date) return toast('점검일을 골라 주세요.');
       if (ded.length && !D.dueDate) return toast('감점 항목이 있어 조치 기한이 필요합니다.');
       if (editId && !D.editedBy) return toast('고친 사람 이름을 적어 주세요.');
+      const same = !editId && (API.cachedList() || []).find(y => y.storeId === storeId && y.type === type && y.date === D.date && y.id !== D.id);
+      if (same && !confirm(`${fmtDateY(D.date)}에 이미 제출한 ${storeName(storeId)} ${cl.name}이(가) 있습니다(${num(same.total)}점).
+그래도 새로 제출할까요?
+(앞 점검을 고치려면 취소한 뒤 그 결과에서 '점검 수정'을 누르세요)`)) return;
       localStorage.setItem('inspect.inspector', editId ? D.editedBy : D.inspector);
       const btn = document.getElementById('fSubmit'); btn.disabled = true;
-      try { const id = await submitDraft(cl, sm, btn); toast(editId ? '고친 내용을 저장했습니다.' : '제출했습니다.'); go('#/r/' + encodeURIComponent(id)); }
-      catch (e) { toast(e.message); btn.disabled = false; btn.textContent = editId ? '고친 내용 저장' : '제출하기'; }
+      const myKey = D.key; const here = () => location.hash.startsWith('#/finish/' + type + '/' + storeId) || location.hash.startsWith('#/check/' + type + '/' + storeId);
+      try {
+        const id = await submitDraft(cl, sm, btn);
+        if (here()) { toast(editId ? '고친 내용을 저장했습니다.' : '제출했습니다.'); go('#/r/' + encodeURIComponent(id)); }
+        else toast(`${storeName(storeId)} ${cl.name}을(를) ${editId ? '고쳐 저장' : '제출'}했습니다.`);
+      } catch (e) {
+        if (e.code === 'STALE') { // 그사이 다른 사람이 고침: 내 초안은 지우지 않고 물어봄
+          if (confirm('그사이 다른 사람이 이 점검을 고쳤습니다.\n내가 고친 내용은 버리고 최신 내용으로 다시 열까요?\n(취소를 누르면 고친 내용이 이 휴대폰에 그대로 남습니다)')) {
+            const dr = await API.loadDraft(myKey); if (dr) { dr.finished = true; await API.deleteDraft(myKey); } if (D && D.key === myKey) D = null;
+            return startEdit(editId);
+          }
+        }
+        if (D && D.key === myKey) API.saveDraft(D.key, D); // 제출 중 올라간 사진 주소 등을 남겨 다시 올리지 않게
+        toast(e.message); btn.disabled = false; btn.textContent = submitLabel;
+      }
     };
   }
 
@@ -547,25 +600,46 @@
       if (fx && insp.items[it.no].score < it.max) insp.items[it.no].fix = fx;
     }
     // 사진(아직 안 올라간 것만)과 카톡용 결과 그림을 동시에 올림
+    let sumRef = null;
     const summaryJob = (async () => {
-      try { const ref = await API.putLocalPhoto(await summaryImage(insp)); return await API.uploadPhoto(ref, { inspectionId: id, storeId: d.storeId, no: 0, kind: 'summary' }); }
-      catch (e) { return null; }
+      try { sumRef = await API.putLocalPhoto(await summaryImage(insp)); } catch (e) { return null; }
+      for (let t = 0; t < 3; t++) {
+        try { return await API.uploadPhoto(sumRef, { inspectionId: id, storeId: d.storeId, no: 0, kind: 'summary' }); }
+        catch (e) { if (e.code === 'AUTH' || e.code === 'TIMEOUT') break; await new Promise(r => setTimeout(r, 1500 * (t + 1))); } // 잠깐 끊김만 다시(아주 느릴 땐 더 기다리게 하지 않음)
+      }
+      return null; // 그림 없이도 제출은 함(카톡에는 글만 나감)
     })();
     const ups = await inParallel(refs, 3, async ([p, no]) => {
       if (d.up && d.up[p]) return d.up[p];
       if (!p.startsWith('l:')) return p; // 이미 올라간 사진
       const g = await API.uploadPhoto(p, { inspectionId: id, storeId: d.storeId, no, kind: 'before' });
-      n++; btn.textContent = `사진 올리는 중 ${n}/${left}`;
+      d.up = d.up || {}; d.up[p] = g; n++; btn.textContent = `사진 올리는 중 ${n}/${left}`;
       return g;
     });
     refs.forEach(([p, no], i) => insp.items[no].photos.push(ups[i]));
     insp.summaryImage = await summaryJob;
     btn.textContent = '저장하는 중';
-    if (d.editOf) await API.update(insp); else await API.submit(insp);
-    clearTimeout(saveTimer);
+    if (d.editOf) { insp.baseRev = d.baseRev; await API.update(insp); }
+    else {
+      try { await API.submit(insp); }
+      catch (e) {
+        if (e.code !== 'DUP') throw e;
+        // 같은 번호가 이미 저장돼 있는데 내용이 다름(응답이 끊긴 뒤 고쳐 다시 냄, 또는 남은 초안으로 새 점검을 씀)
+        const old = await API.get(id).catch(() => null);
+        if (!old) throw new Error('이미 제출된 점검인지 확인하지 못했습니다. 신호가 좋은 곳에서 다시 눌러 주세요.');
+        if (old.date !== insp.date) { insp.id = d.id = newId(d.type, d.storeId); await API.submit(insp); } // 다른 날 점검 → 새 점검으로
+        else if (confirm(`이 점검은 이미 제출돼 있습니다(${num(old.total)}점).\n지금 고친 내용(${num(insp.total)}점)으로 바꿀까요?`)) {
+          insp.editedBy = insp.inspector; d.saveId = d.saveId || API.uid(); insp.saveId = d.saveId; insp.baseRev = old.editedAt || old.submittedAt;
+          await API.update(insp);
+        } else throw new Error('제출하지 않았습니다. 처음 제출한 내용이 그대로 있습니다.');
+      }
+    }
+    d.finished = true;
+    if (D && D.key === d.key) { clearTimeout(saveTimer); D = null; } // 그사이 다른 점검을 쓰고 있으면 그 초안은 그대로
     for (const [p] of refs) await API.deleteLocalPhoto(p);
-    await API.deleteDraft(d.key); D = null;
-    return id;
+    if (sumRef) API.deleteLocalPhoto(sumRef).catch(() => {});
+    await API.deleteDraft(d.key);
+    return insp.id;
   }
 
   // 점수 도장: 큰 점수 + 금색 줄 + 등급 (로고의 금색 줄을 따옴)
@@ -635,7 +709,7 @@
         const name = prompt('점장님 이름을 적어 주세요.', localStorage.getItem('inspect.manager') || '');
         if (!name) return; localStorage.setItem('inspect.manager', name.trim());
         b.disabled = true; b.textContent = '저장하는 중';
-        try { renderResult(await API.confirm(x.id, name.trim())); toast('점장 확인을 남겼습니다.'); } catch (er) { toast(er.message); b.disabled = false; b.textContent = '확인하기'; }
+        try { const nx = await API.confirm(x.id, name.trim()); renderResult(nx); toast(nx._already ? `이미 ${nx.confirmedBy}님이 확인했습니다.` : '점장 확인을 남겼습니다.'); } catch (er) { toast(er.message); b.disabled = false; b.textContent = '확인하기'; }
       }
       if (act === 'fix') return fixDialog(x, Number(b.dataset.no));
       if (act === 'edit') return startEdit(x.id);
@@ -662,7 +736,7 @@
   async function fixDialog(x, no) {
     const cl = CL[x.type]; const it = cl.items.find(i => i.no === no);
     const dlg = document.createElement('div'); dlg.className = 'sheet-pop';
-    let photos = [];
+    let photos = []; const fixAt = new Date().toISOString();
     dlg.innerHTML = `<div class="pop" role="dialog" aria-label="조치 완료 올리기"><h3>${esc(it.title)}</h3><p class="pop-s">조치한 뒤 모습을 찍어 올려 주세요.</p>
       <div id="fxPh"></div>
       <button class="btn btn-line" id="fxAdd">${ICON.camera} 조치 후 사진 넣기</button>
@@ -687,8 +761,8 @@
         const up = await inParallel(photos, 3, p => API.uploadPhoto(p, { inspectionId: x.id, storeId: x.storeId, no, kind: 'after' }));
         for (const p of photos) await API.deleteLocalPhoto(p);
         localStorage.setItem('inspect.manager', by);
-        const nx = await API.fix(x.id, no, { photos: up, note, by, at: new Date().toISOString() });
-        closeDlg(); toast('조치 완료를 올렸습니다.'); renderResult(nx);
+        const nx = await API.fix(x.id, no, { photos: up, note, by, at: fixAt });
+        closeDlg(); toast(nx._already ? '이미 다른 조치 완료가 올라와 있어 그 기록을 보여 드립니다.' : '조치 완료를 올렸습니다.'); renderResult(nx);
       } catch (er) { toast(er.message); e.target.disabled = false; e.target.textContent = '올리기'; }
     };
   }
@@ -760,7 +834,7 @@
     const todo = [];
     for (const x of list) { const o = openFixes(x); if (o) todo.push({ x, o, late: !!(x.dueDate && x.dueDate < today()) }); }
     todo.sort((a, b) => (b.late - a.late) || (a.x.dueDate || '').localeCompare(b.x.dueDate || ''));
-    const avg = t => { const v = STORES.map(st => latest(st.id, t)).filter(Boolean); return v.length ? num(v.reduce((a, b) => a + b.total, 0) / v.length) : '없음'; };
+    const avg = t => { const v = STORES.map(st => latest(st.id, t)).filter(Boolean); return (v.length ? num(v.reduce((a, b) => a + b.total, 0) / v.length) : '없음') + `<small class="avg-n">${v.length}/${STORES.length}곳</small>`; };
     const [yy, mm] = m.split('-');
     $app.innerHTML = bar('전 매장 취합', '#/') + `<main class="page">
       <label class="fld"><span>월</span><select id="hqM">${months.map(x => { const [a, b] = x.split('-'); return `<option value="${x}" ${x === m ? 'selected' : ''}>${a}년 ${Number(b)}월</option>`; }).join('')}</select></label>
@@ -810,13 +884,18 @@
   window.APP = { CL, itemScore, grade, sections, deducted, storeName, num, downloadBlob, fmtDate };
   route();
 
+  let swPending = false;
+  const busyNow = () => /^#\/(check|finish)\//.test(location.hash) || !!document.querySelector('.sheet-pop') || !!document.querySelector('#fSubmit:disabled');
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     const hadController = !!navigator.serviceWorker.controller;
     let reloaded = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (!hadController || reloaded) return; // 처음 설치 때는 그대로
-      if (D) return toast('새 버전이 있습니다. 점검을 마친 뒤 앱을 다시 열어 주세요.');
+      if (busyNow()) { swPending = true; return toast('새 버전이 있습니다. 이 점검을 마치면 저절로 바뀝니다.'); }
       reloaded = true; location.reload();
+    });
+    window.addEventListener('hashchange', () => { // 점검·마무리 화면을 벗어나면 그때 새 판으로
+      if (swPending && !reloaded && !busyNow()) { flushDraft(); reloaded = true; setTimeout(() => location.reload(), 600); }
     });
     navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
   }
