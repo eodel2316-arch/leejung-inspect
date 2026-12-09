@@ -88,12 +88,19 @@
     const s = session();
     const body = JSON.stringify(Object.assign({ action, token: s && s.token }, data || {}));
     let r;
+    // 신호가 약해 응답이 안 오면 버튼이 '저장하는 중'에 멈춰 있지 않게 일정 시간 뒤 끊고 안내(다시 눌러도 두 번 저장되지 않음)
+    const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+    const limit = (CFG.API_TIMEOUT_MS || 90000) * (action === 'uploadPhoto' ? 2 : 1);
+    const timer = ctl && setTimeout(() => ctl.abort(), limit);
     try {
-      r = await fetch(CFG.API_URL, { method: 'POST', body, headers: { 'Content-Type': 'text/plain;charset=utf-8' } });
+      r = await fetch(CFG.API_URL, { method: 'POST', body, headers: { 'Content-Type': 'text/plain;charset=utf-8' }, signal: ctl ? ctl.signal : undefined });
     } catch (e) {
+      if (e && e.name === 'AbortError') throw new Error('응답이 너무 늦습니다. 신호가 좋은 곳에서 다시 눌러 주세요.');
       throw new Error('인터넷에 연결되지 않았습니다. 연결을 확인하고 다시 눌러 주세요.');
-    }
-    const j = await r.json();
+    } finally { if (timer) clearTimeout(timer); }
+    let j;
+    try { j = await r.json(); }
+    catch (e) { throw new Error('저장소가 잠시 응답하지 않습니다. 1~2분 뒤 다시 눌러 주세요.'); } // 구글 쪽 일시 오류(글 대신 오류 화면이 옴)
     if (!j.ok) {
       if (j.code === 'AUTH') { setSession(null); setTimeout(() => location.reload(), 1500); }
       throw new Error(j.error || '저장소에서 오류가 났습니다.');
@@ -124,9 +131,22 @@
     },
 
     // 초안(휴대폰 안)
-    saveDraft: (key, d) => idbPut('kv', 'draft:' + key, d),
-    loadDraft: key => idbGet('kv', 'draft:' + key),
-    deleteDraft: key => idbDel('kv', 'draft:' + key),
+    // 초안은 IndexedDB 에 저장. 화면을 떠나는 순간에는 IndexedDB 쓰기가 끝나기 전에 끊길 수 있어 localStorage 에도 바로 적어 둠
+    async saveDraft(key, d) {
+      d.savedAt = Date.now(); await idbPut('kv', 'draft:' + key, d);
+      try { const f = JSON.parse(localStorage.getItem('inspect.flush:' + key) || 'null'); if (f && f.savedAt <= d.savedAt) localStorage.removeItem('inspect.flush:' + key); } catch (e) {}
+    },
+    saveDraftNow(key, d) {
+      d.savedAt = Date.now();
+      try { localStorage.setItem('inspect.flush:' + key, JSON.stringify(d)); } catch (e) { /* 자리가 없으면 IndexedDB 만 */ }
+      idbPut('kv', 'draft:' + key, d).catch(() => {});
+    },
+    async loadDraft(key) {
+      const a = await idbGet('kv', 'draft:' + key).catch(() => null);
+      let f = null; try { f = JSON.parse(localStorage.getItem('inspect.flush:' + key) || 'null'); } catch (e) {}
+      return f && (!a || (f.savedAt || 0) > (a.savedAt || 0)) ? f : a;
+    },
+    async deleteDraft(key) { localStorage.removeItem('inspect.flush:' + key); await idbDel('kv', 'draft:' + key); },
     async putLocalPhoto(blob) { const id = 'l:' + uid(); await putPhoto(id, blob); return id; },
     async deleteLocalPhoto(id) { if (id && id.startsWith('l:')) await delPhoto(id); },
 

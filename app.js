@@ -316,6 +316,10 @@
   // ---------- 점검 화면 ----------
   let D = null, saveTimer = null;
   function saveSoon() { clearTimeout(saveTimer); const d = D; saveTimer = setTimeout(() => { if (d && d === D) API.saveDraft(d.key, d); }, 300); }
+  // 다른 앱으로 넘어가거나 화면을 끄면 기다리지 않고 바로 저장(휴대폰이 앱을 정리해도 마지막 입력이 남게)
+  const flushDraft = () => { if (D && saveTimer) { clearTimeout(saveTimer); saveTimer = null; API.saveDraftNow(D.key, D); } };
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushDraft(); });
+  window.addEventListener('pagehide', flushDraft);
   const newId = (type, storeId) => type + '-' + today().replace(/-/g, '') + '-' + storeId + '-' + API.uid().slice(-4);
   // 사진은 찍자마자 뒤에서 올려 둔다(제출할 때 기다리지 않게)
   function uploadBg(ref, no) {
@@ -453,7 +457,7 @@
       ${photoStrip(s.photos, true)}
       <div class="tools">
         <button class="cam" data-act="photo" data-no="${it.no}" aria-label="사진 찍기">${ICON.camera}${n ? `<span>${n}</span>` : ''}</button>
-        <input class="note" data-note="${it.no}" placeholder="비고" value="${esc(s.note || '')}">
+        <input class="note" data-note="${it.no}" maxlength="300" placeholder="비고" value="${esc(s.note || '')}">
       </div>`;
     fillPhotos(el);
   }
@@ -487,12 +491,12 @@
       ${sm.critical.length ? `<p class="alert">중요도 상 항목 ${sm.critical.length}개가 0점입니다. 오늘 바로 조치가 필요합니다.</p>` : ''}
       <div class="form">
         <label class="fld"><span>점검일</span><input id="fDate" type="date" value="${esc(D.date)}"></label>
-        <label class="fld"><span>점검자 이름</span><input id="fName" value="${esc(D.inspector)}" autocomplete="name"></label>
-        ${editId ? `<label class="fld"><span>고친 사람</span><input id="fEditor" value="${esc(D.editedBy || '')}" autocomplete="name"></label>` : ''}
+        <label class="fld"><span>점검자 이름</span><input id="fName" maxlength="30" value="${esc(D.inspector)}" autocomplete="name"></label>
+        ${editId ? `<label class="fld"><span>고친 사람</span><input id="fEditor" maxlength="30" value="${esc(D.editedBy || '')}" autocomplete="name"></label>` : ''}
         <div class="fld"><span>점검 구분</span><div class="seg2">
           <button class="${D.by === 'hq' ? 'on' : ''}" data-by="hq">본사 점검</button>
           <button class="${D.by === 'store' ? 'on' : ''}" data-by="store">매장 자체 점검</button></div></div>
-        <label class="fld"><span>특이사항</span><textarea id="fNotes" rows="4">${esc(D.notes)}</textarea></label>
+        <label class="fld"><span>특이사항</span><textarea id="fNotes" rows="4" maxlength="3000">${esc(D.notes)}</textarea></label>
         <label class="fld"><span>조치 기한${ded.length ? '' : ' (감점이 없으면 비워도 됩니다)'}</span><input id="fDue" type="date" value="${esc(D.dueDate)}"></label>
       </div>
       <button class="btn btn-main" id="fSubmit">${editId ? '고친 내용 저장' : '제출하기'}</button>
@@ -534,7 +538,7 @@
       titles: Object.fromEntries(cl.items.map(it => [it.no, it.title])),
       startedAt: d.startedAt, submittedAt: new Date().toISOString(), confirmedAt: null, confirmedBy: null
     };
-    if (d.editOf) insp.editedBy = d.editedBy;
+    if (d.editOf) { insp.editedBy = d.editedBy; d.saveId = d.saveId || API.uid(); insp.saveId = d.saveId; } // 다시 눌러도 한 번만 반영
     for (const it of cl.items) {
       const s = d.items[it.no];
       insp.items[it.no] = { score: itemScore(cl, it, s), light: s.light || 0, big: s.big || 0, level: s.level || null, note: s.note || '', photos: [] };
@@ -663,8 +667,8 @@
       <div id="fxPh"></div>
       <button class="btn btn-line" id="fxAdd">${ICON.camera} 조치 후 사진 넣기</button>
       ${isPc ? '<p class="pc-hint">사진을 이 창 위로 끌어다 놓거나, 복사한 사진을 Ctrl+V로 붙여넣어도 됩니다.</p>' : ''}
-      <label class="fld"><span>조치 내용</span><textarea id="fxNote" rows="3"></textarea></label>
-      <label class="fld"><span>조치한 사람</span><input id="fxBy" value="${esc(localStorage.getItem('inspect.manager') || '')}"></label>
+      <label class="fld"><span>조치 내용</span><textarea id="fxNote" rows="3" maxlength="1000"></textarea></label>
+      <label class="fld"><span>조치한 사람</span><input id="fxBy" maxlength="30" value="${esc(localStorage.getItem('inspect.manager') || '')}"></label>
       <div class="actions"><button class="btn btn-line" id="fxCancel">취소</button><button class="btn btn-main" id="fxSave">올리기</button></div></div>`;
     document.body.appendChild(dlg);
     const draw = () => { dlg.querySelector('#fxPh').innerHTML = photoStrip(photos); fillPhotos(dlg); };
