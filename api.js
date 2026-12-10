@@ -88,13 +88,13 @@
   }
 
   // ---- 앱스 스크립트 호출 ----
-  async function call(action, data) {
+  async function call(action, data, opt) {
     const s = session();
     const body = JSON.stringify(Object.assign({ action, token: s && s.token }, data || {}));
     let r;
     // 신호가 약해 응답이 안 오면 버튼이 '저장하는 중'에 멈춰 있지 않게 일정 시간 뒤 끊고 안내(다시 눌러도 두 번 저장되지 않음)
     const ctl = typeof AbortController === 'function' ? new AbortController() : null;
-    const limit = (CFG.API_TIMEOUT_MS || 90000) * (action === 'uploadPhoto' ? 2 : 1);
+    const limit = (opt && opt.timeout) || (CFG.API_TIMEOUT_MS || 90000) * (action === 'uploadPhoto' ? 2 : 1);
     const timer = ctl && setTimeout(() => ctl.abort(), limit);
     try {
       r = await fetch(CFG.API_URL, { method: 'POST', body, headers: { 'Content-Type': 'text/plain;charset=utf-8' }, signal: ctl ? ctl.signal : undefined });
@@ -215,8 +215,8 @@
       return all;
     },
     cachedGet: id => (cachedList() || []).find(x => x.id === id) || null,
-    async get(id) {
-      const x = DEMO ? await idbGet('inspections', id) : (await call('get', { id })).inspection;
+    async get(id, opt) { // opt.timeout: 이 요청만 기다리는 시간(밀리초)
+      const x = DEMO ? await idbGet('inspections', id) : (await call('get', { id }, opt)).inspection;
       upsertCache(x);
       return x;
     },

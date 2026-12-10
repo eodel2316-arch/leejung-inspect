@@ -49,10 +49,13 @@
         ws.getCell('G' + it.row).value = v.score;
         ws.getCell('I' + it.row).value = noteText(cl, v);
       }
-      ws.getCell('A39').value = '특이사항 : ' + (x.notes || '') + (x.dueDate ? '   / 조치 기한 : ' + korDate(x.dueDate) : '');
+      // 조치 기한을 앞에 둠(특이사항이 아주 길어 칸 높이 한도에 걸려도 기한은 인쇄되게)
+      ws.getCell('A39').value = (x.dueDate ? '조치 기한 : ' + korDate(x.dueDate) + '\n' : '') + '특이사항 : ' + (x.notes || '');
       ws.getCell('A39').alignment = { wrapText: true, vertical: 'top' };
       try { ws.mergeCells('A39:I39'); } catch (e) { /* 이미 합쳐짐 */ }
-      ws.getRow(39).height = Math.min(200, 18 * Math.max(2, Math.ceil(String(ws.getCell('A39').value).length / 60)));
+      // 칸 높이: 엔터로 나눈 줄마다 (글자 수 ÷ 60, 올림) 줄씩 더함
+      const lines = String(ws.getCell('A39').value).split(/\r?\n/).reduce((a, l) => a + Math.max(1, Math.ceil(l.length / 60)), 0);
+      ws.getRow(39).height = Math.min(200, 18 * Math.max(2, lines));
       ws.pageSetup.printArea = 'A1:I39'; // 인쇄할 때 특이사항·조치 기한이 빠지지 않게
     }
     fillResults(ws, x.type);

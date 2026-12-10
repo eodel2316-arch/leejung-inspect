@@ -105,16 +105,23 @@
   }
   // 아이폰은 화면에 붙지 않은 파일 선택 칸을 버려서 고른 사진이 사라질 수 있다 → 숨겨서 화면에 붙여 둠
   // 사진 파일들을 줄여서 휴대폰(브라우저)에 넣고 참조 목록을 돌려줌
+  let shrinking = 0; // 줄이는 중인 사진 묶음 수
+  let submitting = 0; // 진행 중인 제출 수(새 판이 와도 이 동안은 새로 고치지 않음)
+  const sendingKeys = new Set(); // 제출 중인 초안(초안 안에 적지 않음: 앱이 꺼져도 남지 않게)
+  let afterSubmit = () => {}; // 제출이 끝난 뒤 미뤄 둔 새로 고침(아래 서비스워커 부분에서 채움)
   async function ingestFiles(files) {
     const all = Array.from(files || []);
     files = all.filter(f => /^image\//.test(f.type) || isHeic(f) || /\.(jpe?g|png|gif|webp|bmp|hei[cf])$/i.test(f.name || ''));
     if (!files.length) { if (all.length) toast('사진 파일(JPG·PNG 등)만 넣을 수 있습니다. ' + (all[0].name || '') + '은(는) 사진이 아닙니다.'); return []; }
     toast(files.length > 1 ? `사진 ${files.length}장 넣는 중` : '사진 넣는 중');
     const ids = []; let bad = 0, why = '';
-    for (const f of files) {
-      try { ids.push(await API.putLocalPhoto(await compress(f))); }
-      catch (e) { bad++; why = /[가-힣]/.test((e && e.message) || '') ? e.message : (isHeic(f) ? 'HEIC 사진을 읽지 못했습니다' : '사진 형식을 읽지 못했습니다'); }
-    }
+    shrinking++; // 줄이는 동안에는 제출을 막음(제출이 먼저 출발하면 이 사진이 기록에서 빠짐)
+    try {
+      for (const f of files) {
+        try { ids.push(await API.putLocalPhoto(await compress(f))); }
+        catch (e) { bad++; why = /[가-힣]/.test((e && e.message) || '') ? e.message : (isHeic(f) ? 'HEIC 사진을 읽지 못했습니다' : '사진 형식을 읽지 못했습니다'); }
+      }
+    } finally { shrinking--; }
     if (bad) toast(`사진 ${bad}장을 넣지 못했습니다(${why}). 다른 사진을 고르거나 다시 찍어 주세요.`);
     else toast(ids.length > 1 ? `사진 ${ids.length}장을 넣었습니다.` : '사진을 넣었습니다.');
     return ids;
@@ -340,7 +347,7 @@
   // 사진을 줄이는 동안 화면이 바뀌었을 수 있으니, 다 줄인 뒤 같은 점검을 다시 찾아 붙임
   function attachPhotos(key0, id0, no, ids, cl) {
     if (!ids.length) return;
-    if (!D || D.key !== key0 || D.id !== id0 || D.finished) {
+    if (!D || D.key !== key0 || D.id !== id0 || D.finished || sendingKeys.has(key0)) {
       ids.forEach(r => API.deleteLocalPhoto(r));
       return toast(`사진 ${ids.length}장이 들어가지 않았습니다(그사이 점검이 제출되거나 바뀜). 점검 수정에서 다시 넣어 주세요.`);
     }
@@ -354,11 +361,13 @@
   const checkPath = (type, storeId, editId) => '#/check/' + type + '/' + storeId + (editId ? '/' + encodeURIComponent(editId) : '');
   // 제출한 점검을 고치기: 저장된 답을 초안으로 되살려 같은 점검 화면에서 고친다
   async function startEdit(id) {
-    let x = await API.get(id).catch(() => null); // 다른 사람이 올린 조치·수정을 놓치지 않게 저장소 최신본부터
+    const key = 'edit:' + id;
+    const dr0 = await API.loadDraft(key); // 쓰던 수정 초안이 있으면 기다리지 않고 바로 엶(저장할 때 그사이 고친 사람이 있는지 저장소가 확인함)
+    if (dr0) return go(checkPath(dr0.type, dr0.storeId, id));
+    let x = await API.get(id, { timeout: 8000 }).catch(() => null); // 다른 사람이 올린 조치·수정을 놓치지 않게 저장소 최신본부터(느리면 8초까지만)
     if (!x) { x = API.cachedGet(id); if (x) toast('신호가 약해 이 휴대폰에 저장된 내용으로 엽니다. 최신이 아닐 수 있습니다.'); }
     if (!x) { toast('기록을 찾지 못했습니다.'); return go('#/'); }
-    const key = 'edit:' + id;
-    if (!(await API.loadDraft(key))) {
+    {
       const items = {}; const fixes = {};
       for (const [no, v] of Object.entries(x.items)) {
         items[no] = { done: true, light: v.light || 0, big: v.big || 0, level: v.level || null, note: v.note || '', photos: (v.photos || []).slice() };
@@ -554,6 +563,7 @@
       if (!D.date) return toast('점검일을 골라 주세요.');
       if (ded.length && !D.dueDate) return toast('감점 항목이 있어 조치 기한이 필요합니다.');
       if (editId && !D.editedBy) return toast('고친 사람 이름을 적어 주세요.');
+      if (shrinking) return toast('사진을 넣는 중입니다. 다 들어간 뒤 다시 눌러 주세요.');
       const same = !editId && (API.cachedList() || []).find(y => y.storeId === storeId && y.type === type && y.date === D.date && y.id !== D.id);
       if (same && !confirm(`${fmtDateY(D.date)}에 이미 제출한 ${storeName(storeId)} ${cl.name}이(가) 있습니다(${num(same.total)}점).
 그래도 새로 제출할까요?
@@ -561,20 +571,49 @@
       localStorage.setItem('inspect.inspector', editId ? D.editedBy : D.inspector);
       const btn = document.getElementById('fSubmit'); btn.disabled = true;
       const myKey = D.key; const here = () => location.hash.startsWith('#/finish/' + type + '/' + storeId) || location.hash.startsWith('#/check/' + type + '/' + storeId);
+      sendingKeys.add(myKey); submitting++; let ok = false;
       try {
-        const id = await submitDraft(cl, sm, btn);
-        if (here()) { toast(editId ? '고친 내용을 저장했습니다.' : '제출했습니다.'); go('#/r/' + encodeURIComponent(id)); }
-        else toast(`${storeName(storeId)} ${cl.name}을(를) ${editId ? '고쳐 저장' : '제출'}했습니다.`);
+        const r = await submitDraft(cl, sm, btn); ok = true;
+        const noImg = r.noImage ? ' 결과 그림은 올리지 못해 카톡에는 글만 나갑니다.' : '';
+        if (here()) { toast((editId ? '고친 내용을 저장했습니다.' : '제출했습니다.') + noImg); go('#/r/' + encodeURIComponent(r.id)); }
+        else toast(`${storeName(storeId)} ${cl.name}을(를) ${editId ? '고쳐 저장' : '제출'}했습니다.` + noImg);
       } catch (e) {
+        sendingKeys.delete(myKey);
         if (e.code === 'STALE') { // 그사이 다른 사람이 고침: 내 초안은 지우지 않고 물어봄
-          if (confirm('그사이 다른 사람이 이 점검을 고쳤습니다.\n내가 고친 내용은 버리고 최신 내용으로 다시 열까요?\n(취소를 누르면 고친 내용이 이 휴대폰에 그대로 남습니다)')) {
+          const latest = await API.get(editId, { timeout: 15000 }).catch(() => null);
+          if (!latest) { // 최신 내용을 못 받았으면 묻지 않음(다시 열어도 옛 저장본으로 열려 또 거절됨)
+            if (D && D.key === myKey) API.saveDraft(D.key, D);
+            toast('그사이 다른 사람이 이 점검을 고쳤는데, 최신 내용을 받지 못했습니다. 신호가 좋은 곳에서 다시 저장을 눌러 주세요(고친 내용은 남아 있습니다).');
+            btn.disabled = false; btn.textContent = submitLabel; return;
+          }
+          const last = latest && (latest.edits || [])[(latest.edits || []).length - 1];
+          const who = last && last.by ? last.by + '님' : '다른 사람';
+          if (confirm(`그사이 ${who}이 이 점검을 먼저 고쳤습니다${latest ? `(지금 저장된 점수 ${num(latest.total)}점)` : ''}.\n\n[확인] 최신 내용으로 다시 열기 — 내가 고친 내용은 버립니다\n[취소] 다른 방법 보기`)) {
             const dr = await API.loadDraft(myKey); if (dr) { dr.finished = true; await API.deleteDraft(myKey); } if (D && D.key === myKey) D = null;
             return startEdit(editId);
           }
+          // 내 내용에서 만점인 항목에 올라온 조치 기록은 덮어쓰면 사라짐(아직 감점인 항목의 조치만 저장소가 살림)
+          const lost = D && D.key === myKey ? cl.items.filter(it => { const v = (latest.items || {})[it.no]; return v && v.fix && itemScore(cl, it, D.items[it.no] || {}) >= it.max; }).map(it => it.no + '번') : [];
+          const fixMsg = lost.length ? `${lost.join('·')} 항목에 올라온 조치 기록도 사라집니다(내 내용에서 만점이라서). 아직 감점인 항목의 조치 기록만 남습니다.` : '아직 감점인 항목에 올라온 조치 기록은 남습니다.';
+          if (D && D.key === myKey && confirm(`내가 고친 내용(${num(sm.total)}점)으로 덮어쓸까요?\n${who}이 고친 점수·비고·사진은 사라집니다. ${fixMsg}\n\n[취소] 고친 내용은 이 휴대폰에 그대로 남습니다. 나중에 다시 저장을 누르면 이 물음이 다시 나옵니다.`)) {
+            if (!btn.isConnected) { // 물음을 기다리는 동안 화면을 옮김: 저장 버튼이 없어 여기서는 못 냄
+              API.saveDraft(D.key, D);
+              toast('마무리 화면에서 다시 저장을 눌러 주세요. 그때 다시 물어봅니다(고친 내용은 남아 있습니다).'); return;
+            }
+            D.baseRev = latest.editedAt || latest.submittedAt; D.saveId = null; // 최신 판을 기준으로 새 저장
+            await API.saveDraft(D.key, D).catch(() => {});
+            btn.disabled = false; btn.textContent = submitLabel;
+            // 이 처리의 마무리(제출 중 표시 지움)가 끝난 뒤 다시 누름: 다시 낸 저장 동안 제출 중 표시가 지워지지 않게
+            setTimeout(() => { if (btn.isConnected) btn.click(); else toast('마무리 화면에서 다시 저장을 눌러 주세요(고친 내용은 남아 있습니다).'); }, 0);
+            return;
+          }
+          if (D && D.key === myKey) API.saveDraft(D.key, D);
+          toast('고친 내용은 이 휴대폰에 남아 있습니다. 다시 저장을 누르면 다시 물어봅니다.');
+          btn.disabled = false; btn.textContent = submitLabel; return;
         }
         if (D && D.key === myKey) API.saveDraft(D.key, D); // 제출 중 올라간 사진 주소 등을 남겨 다시 올리지 않게
         toast(e.message); btn.disabled = false; btn.textContent = submitLabel;
-      }
+      } finally { sendingKeys.delete(myKey); submitting--; afterSubmit(ok); }
     };
   }
 
@@ -619,6 +658,7 @@
     refs.forEach(([p, no], i) => insp.items[no].photos.push(ups[i]));
     insp.summaryImage = await summaryJob;
     btn.textContent = '저장하는 중';
+    try {
     if (d.editOf) { insp.baseRev = d.baseRev; await API.update(insp); }
     else {
       try { await API.submit(insp); }
@@ -627,19 +667,37 @@
         // 같은 번호가 이미 저장돼 있는데 내용이 다름(응답이 끊긴 뒤 고쳐 다시 냄, 또는 남은 초안으로 새 점검을 씀)
         const old = await API.get(id).catch(() => null);
         if (!old) throw new Error('이미 제출된 점검인지 확인하지 못했습니다. 신호가 좋은 곳에서 다시 눌러 주세요.');
-        if (old.date !== insp.date) { insp.id = d.id = newId(d.type, d.storeId); await API.submit(insp); } // 다른 날 점검 → 새 점검으로
-        else if (confirm(`이 점검은 이미 제출돼 있습니다(${num(old.total)}점).\n지금 고친 내용(${num(insp.total)}점)으로 바꿀까요?`)) {
+        const asEdit = async () => {
           insp.editedBy = insp.inspector; d.saveId = d.saveId || API.uid(); insp.saveId = d.saveId; insp.baseRev = old.editedAt || old.submittedAt;
           await API.update(insp);
-        } else throw new Error('제출하지 않았습니다. 처음 제출한 내용이 그대로 있습니다.');
+        };
+        if (old.date !== insp.date) { // 날짜가 다름: 방금 낸 점검의 날짜만 고친 것인지, 남은 초안으로 다른 날 점검을 쓴 것인지 물어봄
+          const asNew = async () => { insp.id = d.id = newId(d.type, d.storeId); await API.submit(insp); };
+          const editQ = `그 점검을 지금 내용(점검일 ${fmtDateY(insp.date)}, ${num(insp.total)}점)으로 고칠까요?\n${fmtDateY(old.date)} 점검 기록(${num(old.total)}점)은 지금 내용으로 바뀌어 없어집니다.`;
+          const newQ = `${fmtDateY(insp.date)} 점검으로 따로 새로 낼까요?\n(${fmtDateY(old.date)} 점검은 그대로 남습니다)`;
+          // 앞서 낸 지 오래됨(12시간 넘음) = 남은 초안으로 다른 날 점검을 썼을 가능성이 큼 → 따로 내기를 먼저 물음
+          const oldAge = Date.now() - new Date(old.submittedAt || 0).getTime();
+          if (!(oldAge < 12 * 3600 * 1000)) {
+            if (confirm(`${fmtDateY(old.date)} 점검이 이미 제출돼 있습니다(${num(old.total)}점).\n${newQ}\n\n[취소] 다른 방법 보기`)) await asNew();
+            else if (confirm(`그럼 ${editQ}`)) await asEdit();
+            else throw new Error('제출하지 않았습니다. 앞서 제출한 점검이 그대로 있습니다.');
+          } else {
+            if (confirm(`${fmtDateY(old.date)} 점검으로 이미 제출돼 있습니다(${num(old.total)}점).\n${editQ}\n\n[취소] 다른 방법 보기`)) await asEdit();
+            else if (confirm(`그럼 ${newQ}`)) await asNew();
+            else throw new Error('제출하지 않았습니다. 앞서 제출한 점검이 그대로 있습니다.');
+          }
+        }
+        else if (confirm(`이 점검은 이미 제출돼 있습니다(${num(old.total)}점).\n지금 고친 내용(${num(insp.total)}점)으로 바꿀까요?`)) await asEdit();
+        else throw new Error('제출하지 않았습니다. 처음 제출한 내용이 그대로 있습니다.');
       }
     }
+    } catch (e) { if (sumRef) API.deleteLocalPhoto(sumRef).catch(() => {}); throw e; } // 실패해도 결과 그림 임시본은 지움(다시 누르면 새로 만듦)
     d.finished = true;
     if (D && D.key === d.key) { clearTimeout(saveTimer); D = null; } // 그사이 다른 점검을 쓰고 있으면 그 초안은 그대로
     for (const [p] of refs) await API.deleteLocalPhoto(p);
     if (sumRef) API.deleteLocalPhoto(sumRef).catch(() => {});
     await API.deleteDraft(d.key);
-    return insp.id;
+    return { id: insp.id, noImage: !insp.summaryImage };
   }
 
   // 점수 도장: 큰 점수 + 금색 줄 + 등급 (로고의 금색 줄을 따옴)
@@ -712,7 +770,7 @@
         try { const nx = await API.confirm(x.id, name.trim()); renderResult(nx); toast(nx._already ? `이미 ${nx.confirmedBy}님이 확인했습니다.` : '점장 확인을 남겼습니다.'); } catch (er) { toast(er.message); b.disabled = false; b.textContent = '확인하기'; }
       }
       if (act === 'fix') return fixDialog(x, Number(b.dataset.no));
-      if (act === 'edit') return startEdit(x.id);
+      if (act === 'edit') { b.disabled = true; b.textContent = '여는 중…'; return startEdit(x.id).finally(() => { if (document.body.contains(b)) { b.disabled = false; b.textContent = '점검 수정'; } }); }
       if (act === 'excel') { b.disabled = true; b.textContent = '엑셀 만드는 중'; try { await window.XLS.inspection(x); } catch (er) { toast('엑셀을 만들지 못했습니다. ' + er.message); } b.disabled = false; b.textContent = '엑셀로 받기'; }
       if (act === 'img') { b.disabled = true; const bl = await API.photoBlob(x.summaryImage); downloadBlob(bl, `${storeName(x.storeId)}_${cl.name}_${x.date}.png`); b.disabled = false; }
       if (act === 'remove') {
@@ -885,7 +943,7 @@
   route();
 
   let swPending = false;
-  const busyNow = () => /^#\/(check|finish)\//.test(location.hash) || !!document.querySelector('.sheet-pop') || !!document.querySelector('#fSubmit:disabled');
+  const busyNow = () => submitting > 0 || /^#\/(check|finish)\//.test(location.hash) || !!document.querySelector('.sheet-pop') || !!document.querySelector('#fSubmit:disabled');
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     const hadController = !!navigator.serviceWorker.controller;
     let reloaded = false;
@@ -894,9 +952,11 @@
       if (busyNow()) { swPending = true; return toast('새 버전이 있습니다. 이 점검을 마치면 저절로 바뀝니다.'); }
       reloaded = true; location.reload();
     });
-    window.addEventListener('hashchange', () => { // 점검·마무리 화면을 벗어나면 그때 새 판으로
+    const later = () => { // 점검·마무리 화면을 벗어나거나 진행 중이던 제출이 끝나면 그때 새 판으로
       if (swPending && !reloaded && !busyNow()) { flushDraft(); reloaded = true; setTimeout(() => location.reload(), 600); }
-    });
+    };
+    window.addEventListener('hashchange', later);
+    afterSubmit = ok => { if (ok) setTimeout(later, 3000); }; // 성공 안내(2.8초)를 본 뒤에. 실패면 안내를 지우지 않게 다음 화면 이동 때
     navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
   }
 })();
