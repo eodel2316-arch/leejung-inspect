@@ -101,7 +101,8 @@
     const p = [];
     if (cl.scoring === 'deduct') { if (v.light) p.push(`가벼운 문제 ${v.light}`); if (v.big) p.push(`큰 문제 ${v.big}`); }
     if (v.note) p.push(v.note);
-    if (v.fix) p.push('조치 완료: ' + (v.fix.note || '') + ' (' + (v.fix.at || '').slice(0, 10) + ')');
+    if (v.edu && !v.fix) p.push('교육조치');
+    if (v.fix) p.push((v.fix.kind === 'edu' ? '교육 완료: ' : '조치 완료: ') + (v.fix.note || '') + ' (' + (v.fix.at || '').slice(0, 10) + ')');
     return p.join(' / ');
   }
 
@@ -153,7 +154,7 @@
     for (const x of inMonth) for (const it of CL[x.type].items) {
       const v = x.items[it.no];
       const row = s3.addRow({ d: x.date, s: storeName(x.storeId), t: CL[x.type].name, sec: it.section, no: it.no, it: it.title,
-        max: it.max, sc: v.score, note: v.note || '', fx: v.fix ? v.fix.note : '', fd: v.fix ? (v.fix.at || '').slice(0, 10) : '' });
+        max: it.max, sc: v.score, note: v.note || '', fx: v.fix ? (v.fix.kind === 'edu' ? '[교육] ' : '') + (v.fix.note || '') : (v.edu ? '(교육조치)' : ''), fd: v.fix ? (v.fix.at || '').slice(0, 10) : '' });
       if (v.score < it.max) row.getCell('sc').font = { bold: true, color: { argb: 'FFC8372D' } };
     }
     await save(wb, `매장점검_취합_${month}.xlsx`);

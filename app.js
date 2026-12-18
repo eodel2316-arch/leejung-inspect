@@ -390,7 +390,7 @@
     {
       const items = {}; const fixes = {};
       for (const [no, v] of Object.entries(x.items)) {
-        items[no] = { done: true, light: v.light || 0, big: v.big || 0, level: v.level || null, note: v.note || '', photos: (v.photos || []).slice() };
+        items[no] = { done: true, light: v.light || 0, big: v.big || 0, level: v.level || null, note: v.note || '', photos: (v.photos || []).slice(), ...(v.edu ? { edu: true } : {}) };
         if (v.fix) fixes[no] = v.fix;
       }
       await API.saveDraft(key, { key, id: x.id, editOf: x.id, type: x.type, storeId: x.storeId, by: x.by, date: x.date, items, fixes,
@@ -462,6 +462,8 @@
     main.addEventListener('focusin', e => { const it = e.target.closest('.it'); if (it) setActive(it); });
     pasteTarget = files => { if (!active || !document.body.contains(active)) return toast('사진을 넣을 항목을 먼저 누른 뒤 Ctrl+V로 붙여넣어 주세요.'); addToItem(files, active); };
     main.addEventListener('input', e => { const no = e.target.dataset.note; if (!no) return; st(no).note = e.target.value; saveSoon(); });
+    // 교육조치(12-18 과장님): 체크한 지적은 조치 사진 없이 교육 내용만으로 조치 완료
+    main.addEventListener('change', e => { const no = e.target.dataset.edu; if (!no) return; st(no).edu = e.target.checked; saveSoon(); });
   }
   function st(no) { return D.items[no] || (D.items[no] = { done: false, light: 0, big: 0, level: null, note: '', photos: [] }); }
 
@@ -509,6 +511,7 @@
       <div class="it-h"><span class="no">${it.no}</span><h4>${esc(it.title)}</h4><span class="pts">${sc == null ? '' : `<b>${num(sc)}</b>/`}${it.max}점</span></div>
       ${lv}<p class="q">${esc(it.question)}</p>
       ${ctrl}
+      ${sc != null && sc < it.max ? `<label class="edu-chk"><input type="checkbox" data-edu="${it.no}"${s.edu ? ' checked' : ''}> 교육조치 <small>사진 없이 교육으로 조치 완료</small></label>` : ''}
       ${photoStrip(s.photos, true)}
       <div class="tools">
         <button class="cam" data-act="photo" data-no="${it.no}" aria-label="사진 찍기">${ICON.camera}${n ? `<span>${n}</span>` : ''}</button>
@@ -551,7 +554,7 @@
     const submitLabel = editId ? '고친 내용 저장' : `${storeName(storeId)} ${cl.name} 제출하기`; // 매장을 잘못 골랐는지 제출 직전에 보이게
     const dedList = ded.map(it => { const v = D.items[it.no] || {};
       const why = cl.scoring === 'deduct' ? [v.light ? `−1 ${v.light}번` : '', v.big ? `−3 ${v.big}번` : ''].filter(Boolean).join(', ') : (v.level === 'half' ? '일부만' : '안 지켜짐');
-      return `<li><b>${it.no}</b> ${esc(it.title)} <small>${esc(why)} · ${num(itemScore(cl, it, v))}/${it.max}점</small></li>`; }).join('');
+      return `<li><b>${it.no}</b> ${esc(it.title)} <small>${esc(why)} · ${num(itemScore(cl, it, v))}/${it.max}점${v.edu ? ' · 교육조치' : ''}</small></li>`; }).join('');
     $app.innerHTML = bar(editId ? '고친 내용 저장' : '마무리', checkPath(type, storeId, editId)) + `<main class="page">
       ${seal(sm.total, `${esc(storeName(storeId))} ${esc(cl.name)}`, editId && D.origTotal != null && D.origTotal !== sm.total ? `처음 ${num(D.origTotal)}점에서 바뀜` : (ded.length ? `감점 항목 ${ded.length}개` : '감점 없음'))}
       ${sm.penalty ? `<p class="alert">중대사항 위반 ${sm.penalty / cl.penalty}건: 총점에서 ${sm.penalty}점을 더 뺐습니다. 오늘 바로 조치가 필요합니다.</p>`
@@ -659,6 +662,7 @@
     for (const it of cl.items) {
       const s = d.items[it.no];
       insp.items[it.no] = { score: itemScore(cl, it, s), light: s.light || 0, big: s.big || 0, level: s.level || null, note: s.note || '', photos: [] };
+      if (s.edu && insp.items[it.no].score < it.max) insp.items[it.no].edu = true; // 교육조치: 조치 사진 없이 완료 가능
       // 고치기: 이미 올린 조치 기록은 그 항목이 아직 감점일 때만 남김
       const fx = d.fixes && d.fixes[it.no];
       if (fx && insp.items[it.no].score < it.max) insp.items[it.no].fix = fx;
@@ -816,16 +820,18 @@
     return `<div class="ded ${f ? 'is-fixed' : ''}">
       <div class="it-h"><span class="no">${it.no}</span><h4>${esc(it.title)}</h4><span class="pts"><b>${num(v.score)}</b>/${it.max}점</span></div>
       <p class="why">${esc(why)}${v.note ? `. ${esc(v.note)}` : ''}</p>
+      ${v.edu ? '<p class="edu-tag">교육조치 · 사진 없이 교육 내용으로 완료</p>' : ''}
       <div class="ba">
         <div><p class="ba-h">조치 전</p>${photoStrip(v.photos) || '<p class="none">사진 없음</p>'}</div>
-        <div><p class="ba-h">조치 후</p>${f ? photoStrip(f.photos) + `<p class="fix-n">${esc(f.note || '')}</p><p class="none">${esc(f.by || '')}, ${fmtTime(f.at)}</p>${lateText(x, f) ? `<p class="late ${/지나/.test(lateText(x, f)) ? 'late-bad' : ''}">${esc(lateText(x, f))}</p>` : ''}`
-          : isLocked(x) ? '<p class="late late-bad">기한이 지나 올릴 수 없음</p>' : `<button class="btn-sm" data-act="fix" data-no="${it.no}">조치 완료 올리기</button>${openText(x) ? `<p class="late late-bad">${esc(openText(x))}</p>` : ''}`}</div>
+        <div><p class="ba-h">${v.edu ? '교육 조치' : '조치 후'}</p>${f ? photoStrip(f.photos) + `<p class="fix-n">${f.kind === 'edu' ? '<b>교육</b> ' : ''}${esc(f.note || '')}</p><p class="none">${esc(f.by || '')}, ${fmtTime(f.at)}</p>${lateText(x, f) ? `<p class="late ${/지나/.test(lateText(x, f)) ? 'late-bad' : ''}">${esc(lateText(x, f))}</p>` : ''}`
+          : isLocked(x) ? '<p class="late late-bad">기한이 지나 올릴 수 없음</p>' : `<button class="btn-sm" data-act="fix" data-no="${it.no}">${v.edu ? '교육 완료 올리기' : '조치 완료 올리기'}</button>${openText(x) ? `<p class="late late-bad">${esc(openText(x))}</p>` : ''}`}</div>
       </div></div>`;
   }
   async function fixDialog(x, no) {
     const cl = CL[x.type]; const it = cl.items.find(i => i.no === no);
     const dlg = document.createElement('div'); dlg.className = 'sheet-pop';
     let photos = []; const fixAt = new Date().toISOString();
+    if (x.items[no] && x.items[no].edu) return eduDialog(x, no, it, dlg, fixAt);
     dlg.innerHTML = `<div class="pop" role="dialog" aria-label="조치 완료 올리기"><h3>${esc(it.title)}</h3><p class="pop-s">조치한 뒤 모습을 그 자리에서 카메라로 찍어 올려 주세요. 앨범 사진은 올릴 수 없습니다.</p>
       <div id="fxPh"></div>
       <button class="btn btn-line" id="fxAdd" ${isPc ? 'disabled' : ''}>${ICON.camera} 조치 후 사진 찍기</button>
@@ -852,6 +858,26 @@
         localStorage.setItem('inspect.manager', by);
         const nx = await API.fix(x.id, no, { photos: up, note, by, at: fixAt });
         closeDlg(); toast(nx._already ? '이미 다른 조치 완료가 올라와 있어 그 기록을 보여 드립니다.' : '조치 완료를 올렸습니다.'); renderResult(nx);
+      } catch (er) { toast(er.message); e.target.disabled = false; e.target.textContent = '올리기'; }
+    };
+  }
+  // 교육조치 완료: 사진 없이 교육 내용·교육한 사람만 받음
+  function eduDialog(x, no, it, dlg, fixAt) {
+    dlg.innerHTML = `<div class="pop" role="dialog" aria-label="교육 완료 올리기"><h3>${esc(it.title)}</h3><p class="pop-s">교육조치 항목입니다. 사진 없이 누구에게 어떤 교육을 했는지 적어 올려 주세요.</p>
+      <label class="fld"><span>교육 내용</span><textarea id="fxNote" rows="3" maxlength="1000" placeholder="예: 주방 직원 4명에게 칼·도마 구분 사용 교육"></textarea></label>
+      <label class="fld"><span>교육한 사람</span><input id="fxBy" maxlength="30" value="${esc(localStorage.getItem('inspect.manager') || '')}"></label>
+      <div class="actions"><button class="btn btn-line" id="fxCancel">취소</button><button class="btn btn-main" id="fxSave">올리기</button></div></div>`;
+    document.body.appendChild(dlg);
+    dlg.querySelector('#fxCancel').onclick = () => dlg.remove();
+    dlg.querySelector('#fxSave').onclick = async e => {
+      const by = dlg.querySelector('#fxBy').value.trim(); const note = dlg.querySelector('#fxNote').value.trim();
+      if (!note) return toast('교육 내용을 적어 주세요.');
+      if (!by) return toast('교육한 사람 이름을 적어 주세요.');
+      e.target.disabled = true; e.target.textContent = '올리는 중';
+      try {
+        localStorage.setItem('inspect.manager', by);
+        const nx = await API.fix(x.id, no, { kind: 'edu', photos: [], note, by, at: fixAt });
+        dlg.remove(); toast(nx._already ? '이미 다른 조치 완료가 올라와 있어 그 기록을 보여 드립니다.' : '교육 완료를 올렸습니다.'); renderResult(nx);
       } catch (er) { toast(er.message); e.target.disabled = false; e.target.textContent = '올리기'; }
     };
   }

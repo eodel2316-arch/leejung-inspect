@@ -254,3 +254,9 @@ button { cursor: pointer; }
 .due-log { display: block; color: var(--mute); font-size: 12px; }
 .late { margin: 4px 0 0; font-size: 12.5px; color: var(--ok); font-weight: 600; } .late-bad { color: var(--bad); }
 .btn-line[disabled] { opacity: .45; }
+
+/* 교육조치(12-18) */
+.edu-chk { display: flex; align-items: center; gap: 8px; margin: 10px 0 2px; font-size: 14px; font-weight: 600; }
+.edu-chk input { width: 20px; height: 20px; accent-color: var(--ok); }
+.edu-chk small { color: var(--mute); font-weight: 400; }
+.edu-tag { margin: -4px 0 10px 34px; font-size: 12.5px; color: var(--ok); font-weight: 600; }
