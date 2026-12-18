@@ -939,7 +939,7 @@
     const latest = (sid, type) => inMonth.filter(x => x.storeId === sid && x.type === type).sort((a, b) => b.date.localeCompare(a.date) || (b.submittedAt || '').localeCompare(a.submittedAt || ''))[0];
     const cell = x => x ? `<a href="#/r/${encodeURIComponent(x.id)}" class="cellx">${gradeTileX(x, 'gt-sm')}<b>${num(x.total)}</b><small>${fmtDate(x.date)} ${esc(x.inspector || '')}</small></a>` : '<span class="dash">없음</span>';
     // 매장 순위(12-18): 그달 마지막 점검 점수들의 평균이 높은 순. 조치 기한이 5일 넘게 지난 점검이 있는 매장은 맨 아래(최하위), 점검이 없는 매장은 그 뒤
-    const TYPES = ['mood', 'meat', 'kitchen'];
+    const TYPES = ['meat', 'kitchen', 'mood']; // 본사 화면 순서: 육부·주방·홀(무드)(12-18 과장님)
     const ranked = STORES.map(st => {
       const xs = TYPES.map(t => latest(st.id, t)).filter(Boolean);
       return { st, avg: xs.length ? xs.reduce((a, b) => a + b.total, 0) / xs.length : null, lock: inMonth.some(x => x.storeId === st.id && isLocked(x)) };
@@ -956,13 +956,13 @@
     $app.innerHTML = bar('전 매장 취합', '#/') + `<main class="page">
       <label class="fld"><span>월</span><select id="hqM">${months.map(x => { const [a, b] = x.split('-'); return `<option value="${x}" ${x === m ? 'selected' : ''}>${a}년 ${Number(b)}월</option>`; }).join('')}</select></label>
       <div class="sheet kpis kpis-3">
-        <div><small>무드 평균</small><b>${avg('mood')}</b></div><div><small>육부 평균</small><b>${avg('meat')}</b></div><div><small>주방 평균</small><b>${avg('kitchen')}</b></div>
+        <div><small>육부 평균</small><b>${avg('meat')}</b></div><div><small>주방 평균</small><b>${avg('kitchen')}</b></div><div><small>홀 평균</small><b>${avg('mood')}</b></div>
       </div>
       <div class="sheet kpis kpis-2">
         <div><small>이달 점검</small><b>${inMonth.length}건</b></div><div><small>남은 조치</small><b>${todo.reduce((a, b) => a + b.o, 0)}건</b></div>
       </div>
       <h2 class="h2">매장별 순위 <small>그달 마지막 점검의 평균, 높은 순</small></h2>
-      <div class="sheet"><table class="grid"><thead><tr><th>매장</th><th>무드</th><th>육부</th><th>주방</th></tr></thead><tbody>
+      <div class="sheet"><table class="grid"><thead><tr><th>매장</th><th>육부</th><th>주방</th><th>홀</th></tr></thead><tbody>
         ${ranked.map(({ st, avg, lock, rank }) => `<tr class="${lock ? 'rk-lock' : ''}"><th scope="row"><span class="rk">${rank || '-'}</span><span class="rk-n">${esc(st.name)}<small>${avg == null ? '점검 없음' : `평균 ${num(Math.round(avg * 10) / 10)}점`}${lock ? ' · 기한 지남(D)' : ''}</small></span></th>${TYPES.map(t => `<td>${cell(latest(st.id, t))}</td>`).join('')}</tr>`).join('')}
       </tbody></table></div>
       <h2 class="h2">자주 감점된 항목</h2>
