@@ -65,6 +65,17 @@
   }
   const deducted = (cl, x) => cl.items.filter(it => { const v = x.items[it.no]; return v && v.score != null && v.score < it.max; });
   const openFixes = x => deducted(CL[x.type], x).filter(it => !x.items[it.no].fix).length;
+  // ---------- 조치 기한(12-18 과장님 결정) ----------
+  // 처음 기한 = 점검일 다음 날. 기한이 지나고 LOCK_DAYS 일이 더 지나면 조치를 못 올리고 그 점검은 최하위 등급(D)으로 봄. 기한은 본사만 바꿈
+  const LOCK_DAYS = 5;
+  const addDays = (ymd, n) => { const d = new Date(ymd + 'T00:00:00'); d.setDate(d.getDate() + n); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); };
+  const ymdOf = iso => { const d = new Date(iso); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); };
+  const daysFrom = (a, b) => Math.round((new Date(b + 'T00:00:00') - new Date(a + 'T00:00:00')) / 864e5);
+  const lockDay = x => x.dueDate ? addDays(x.dueDate, LOCK_DAYS) : null; // 이 날까지는 늦게라도 올릴 수 있음
+  const isLocked = x => !!(x.dueDate && openFixes(x) && today() > lockDay(x));
+  const xGrade = x => isLocked(x) ? { g: 'D', label: '조치 기한 지남' } : grade(x.total);
+  const lateText = (x, f) => { if (!x.dueDate) return ''; const n = daysFrom(x.dueDate, ymdOf(f.at)); return n > 0 ? `기한 ${n}일 지나 올림` : '기한 안에 올림'; };
+  const openText = x => { if (!x.dueDate || today() <= x.dueDate) return ''; const n = daysFrom(x.dueDate, today()); return isLocked(x) ? `기한 ${n}일 지남 · 조치 막힘` : `기한 ${n}일 지남 · ${fmtDate(lockDay(x))}까지 올리지 않으면 막힘`; };
 
   // ---------- 사진 ----------
   // 사진을 긴 쪽 1280px JPEG로 줄인다. 휴대폰마다 사진을 읽는 방법이 달라 차례로 시도한다.
@@ -185,16 +196,20 @@
   });
   const isPc = window.matchMedia && matchMedia('(pointer: fine)').matches;
 
-  function pickPhotos() {
+  // opt.camera: 카메라로 바로 찍기만(앨범 고르기 없음). 휴대폰 브라우저가 capture 를 무시해도 방금 찍은 사진(10분 안)만 받음
+  function pickPhotos(opt) {
+    const cam = !!(opt && opt.camera);
     return new Promise(res => {
       document.querySelectorAll('input.pick-input').forEach(x => x.remove()); // 지난번에 취소한 칸 정리
       const inp = document.createElement('input'); inp.className = 'pick-input';
-      inp.type = 'file'; inp.accept = 'image/*'; inp.multiple = true;
+      inp.type = 'file'; inp.accept = 'image/*'; inp.multiple = !cam;
+      if (cam) inp.setAttribute('capture', 'environment');
       inp.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0';
       document.body.appendChild(inp);
       inp.addEventListener('change', async () => {
-        const files = Array.from(inp.files || []);
+        let files = Array.from(inp.files || []);
         inp.remove();
+        if (cam) { const old = files.filter(f => f.lastModified && Date.now() - f.lastModified > 10 * 60e3); if (old.length) { toast('방금 찍은 사진만 올릴 수 있습니다. 카메라로 다시 찍어 주세요.'); files = files.filter(f => !old.includes(f)); } }
         res(await ingestFiles(files));
       }, { once: true });
       inp.click();
@@ -312,12 +327,13 @@
     if (cached) draw(cached); else document.getElementById('recent').innerHTML = '<p class="empty">불러오는 중</p>';
     try { draw(await API.list()); } catch (e) { if (!cached) { const box = document.getElementById('recent'); if (box) box.innerHTML = `<p class="err">${esc(e.message)}</p>`; } }
   }
-  function gradeTile(total, cls) { const g = grade(total).g; return `<span class="gt g${g} ${cls || ''}">${g}</span>`; }
+  function gradeTile(total, cls, g0) { const g = (g0 || grade(total)).g; return `<span class="gt g${g} ${cls || ''}">${g}</span>`; }
+  const gradeTileX = (x, cls) => gradeTile(x.total, cls, xGrade(x));
   function rowCard(x) {
     const open = openFixes(x);
-    const flags = [!x.confirmedAt ? '<em class="flag flag-wait">점장 확인 전</em>' : '', open ? `<em class="flag flag-red">조치 ${open}건 남음</em>` : ''].join('');
+    const flags = [!x.confirmedAt ? '<em class="flag flag-wait">점장 확인 전</em>' : '', open ? `<em class="flag flag-red">조치 ${open}건 남음${isLocked(x) ? ' · 기한 지남(D)' : ''}</em>` : ''].join('');
     return `<a class="row" href="#/r/${encodeURIComponent(x.id)}">
-      ${gradeTile(x.total)}
+      ${gradeTileX(x)}
       <span class="row-m"><b>${esc(storeName(x.storeId))} ${esc(CL[x.type].name)}</b>
         <small><span>${fmtDate(x.date)}</span><span>${byName(x.by)}</span><span>${esc(x.inspector)}</span></small>
         ${flags ? `<span class="flags">${flags}</span>` : ''}</span>
@@ -378,7 +394,7 @@
         if (v.fix) fixes[no] = v.fix;
       }
       await API.saveDraft(key, { key, id: x.id, editOf: x.id, type: x.type, storeId: x.storeId, by: x.by, date: x.date, items, fixes,
-        inspector: x.inspector, editedBy: localStorage.getItem('inspect.inspector') || '', notes: x.notes || '', dueDate: x.dueDate || '',
+        inspector: x.inspector, editedBy: localStorage.getItem('inspect.inspector') || '', notes: x.notes || '', dueDate: x.dueDate || '', origDue: x.dueDate || '',
         startedAt: x.startedAt, origTotal: x.total, up: {}, baseRev: x.editedAt || x.submittedAt });
     }
     go(checkPath(x.type, x.storeId, id));
@@ -449,6 +465,8 @@
   }
   function st(no) { return D.items[no] || (D.items[no] = { done: false, light: 0, big: 0, level: null, note: '', photos: [] }); }
 
+  // 처음 제출은 점검일 다음 날, 수정은 처음 기한 그대로(처음에 감점이 없었으면 오늘 다음 날)
+  const autoDue = d => d.editOf ? (d.origDue || addDays(today(), 1)) : addDays(d.date && d.date < today() ? d.date : today(), 1);
   function renderProgress(cl) {
     const sm = summarize(cl, D.items);
     const pct = Math.round(sm.done / sm.count * 100);
@@ -548,14 +566,16 @@
           <button class="${D.by === 'hq' ? 'on' : ''}" data-by="hq">본사 점검</button>
           <button class="${D.by === 'store' ? 'on' : ''}" data-by="store">매장 자체 점검</button></div></div>
         <label class="fld"><span>특이사항</span><textarea id="fNotes" rows="4" maxlength="3000">${esc(D.notes)}</textarea></label>
-        <label class="fld"><span>조치 기한${ded.length ? '' : ' (감점이 없으면 비워도 됩니다)'}</span><input id="fDue" type="date" value="${esc(D.dueDate)}"></label>
+        <div class="fld"><span>조치 기한</span><p class="due-auto" id="fDue">${ded.length ? `<b>${esc(fmtDateY(autoDue(D)))}</b> <small>${editId && D.origDue ? '처음 정한 기한 그대로' : '점검일 다음 날로 자동'} · 바꾸기는 운영지원팀만</small>` : '<small>감점이 없어 조치 기한이 없습니다.</small>'}</p></div>
       </div>
       <button class="btn btn-main" id="fSubmit">${esc(submitLabel)}</button>
       <p class="hint">${editId ? '저장하면 점장 확인을 다시 받아야 합니다. 이미 올린 조치 후 사진은 그 항목이 아직 감점이면 그대로 남습니다.' : '제출하면 점장님이 확인 버튼을 누르고, 감점 항목마다 조치 후 사진을 올립니다.'}</p>
     </main>`;
+    if (ded.length) D.dueDate = autoDue(D); else D.dueDate = '';
     const sync = () => {
       D.date = document.getElementById('fDate').value; D.inspector = document.getElementById('fName').value.trim();
-      D.notes = document.getElementById('fNotes').value; D.dueDate = document.getElementById('fDue').value;
+      D.notes = document.getElementById('fNotes').value; D.dueDate = ded.length ? autoDue(D) : '';
+      const fd = document.getElementById('fDue').querySelector('b'); if (fd) fd.textContent = fmtDateY(D.dueDate);
       const ed = document.getElementById('fEditor'); if (ed) D.editedBy = ed.value.trim();
       saveSoon();
     };
@@ -567,7 +587,6 @@
       sync();
       if (!D.inspector) return toast('점검자 이름을 적어 주세요.');
       if (!D.date) return toast('점검일을 골라 주세요.');
-      if (ded.length && !D.dueDate) return toast('감점 항목이 있어 조치 기한이 필요합니다.');
       if (editId && !D.editedBy) return toast('고친 사람 이름을 적어 주세요.');
       if (shrinking) return toast('사진을 넣는 중입니다. 다 들어간 뒤 다시 눌러 주세요.');
       const same = !editId && (API.cachedList() || []).find(y => y.storeId === storeId && y.type === type && y.date === D.date && y.id !== D.id);
@@ -707,11 +726,11 @@
   }
 
   // 점수 도장: 큰 점수 + 금색 줄 + 등급 (로고의 금색 줄을 따옴)
-  function seal(total, title, sub) {
-    const g = grade(total);
+  function seal(total, title, sub, g0) {
+    const g = g0 || grade(total);
     return `<section class="seal">
       <p class="seal-t">${title}</p>
-      <div class="seal-row"><span class="seal-n">${num(total)}<small>점</small></span>${gradeTile(total, 'gt-lg')}</div>
+      <div class="seal-row"><span class="seal-n">${num(total)}<small>점</small></span>${gradeTile(total, 'gt-lg', g)}</div>
       <hr class="seal-rule">
       <p class="seal-s">${esc(g.label)}<span>${sub}</span></p>
     </section>`;
@@ -737,7 +756,9 @@
     const diff = prev ? x.total - prev.total : null;
     const fixedN = ded.filter(it => x.items[it.no].fix).length;
     $app.innerHTML = bar(cl.name + ' 결과', '#/') + `<main class="page">
-      ${seal(x.total, `${esc(storeName(x.storeId))} ${esc(cl.name)}`, diff == null ? '첫 점검' : `지난번보다 ${diff >= 0 ? '+' : ''}${num(diff)}점`)}
+      ${seal(x.total, `${esc(storeName(x.storeId))} ${esc(cl.name)}`, diff == null ? '첫 점검' : `지난번보다 ${diff >= 0 ? '+' : ''}${num(diff)}점`, xGrade(x))}
+      ${isLocked(x) ? `<p class="alert">조치 기한(${fmtDateY(x.dueDate)})이 ${LOCK_DAYS}일 넘게 지나 조치를 올릴 수 없습니다. 이 점검은 최하위 등급(D)으로 봅니다.${s.role === 'hq' ? ' 기한을 늘려 주면 다시 올릴 수 있습니다.' : ' 기한 연장은 운영지원팀에 요청하세요.'}</p>`
+        : openFixes(x) && openText(x) ? `<p class="alert">조치 ${esc(openText(x))}</p>` : ''}
       ${x.penalty ? `<p class="alert">중대사항 위반: ${x.critical.map(n => esc(cl.items.find(i => i.no === n).title)).join(', ')}. 총점에서 ${num(x.penalty)}점을 더 뺐습니다. 오늘 바로 고치세요.</p>`
         : x.critical && x.critical.length ? `<p class="alert">중요도 상 0점: ${x.critical.map(n => esc(cl.items.find(i => i.no === n).title)).join(', ')}. 오늘 바로 고치고 재교육하세요.</p>` : ''}
       <dl class="facts">
@@ -746,7 +767,7 @@
         <dt>점검자</dt><dd>${esc(x.inspector)}</dd>
         ${x.edits && x.edits.length ? `<dt>고친 기록</dt><dd>${x.edits.map(e => `${fmtTime(e.at)} ${esc(e.by || '')}<small>${num(e.before)}점에서 고침</small>`).join('<br>')}</dd>` : ''}
         <dt>점장 확인</dt><dd>${x.confirmedAt ? `<span class="ok">${ICON.check}${esc(x.confirmedBy)}</span> <small>${fmtTime(x.confirmedAt)}</small>` : '<button class="btn-sm" data-act="confirm">확인하기</button>'}</dd>
-        ${ded.length ? `<dt>조치 기한</dt><dd>${fmtDateY(x.dueDate) || '없음'}</dd>` : ''}
+        ${ded.length ? `<dt>조치 기한</dt><dd>${fmtDateY(x.dueDate) || '없음'}${s.role === 'hq' ? ' <button class="btn-sm" data-act="due">기한 바꾸기</button>' : ''}${(x.dueLog || []).map(l => `<small class="due-log">${fmtTime(l.at)} ${esc(l.by || '본사')}: ${esc(fmtDate(l.from) || '없음')} → ${esc(fmtDate(l.to))}</small>`).join('')}</dd>` : ''}
       </dl>
       <button class="btn btn-line" data-act="edit" id="editBtn">점검 수정</button>
       <h2 class="h2">구분별 점수</h2>
@@ -778,6 +799,7 @@
         try { const nx = await API.confirm(x.id, name.trim()); renderResult(nx); toast(nx._already ? `이미 ${nx.confirmedBy}님이 확인했습니다.` : '점장 확인을 남겼습니다.'); } catch (er) { toast(er.message); b.disabled = false; b.textContent = '확인하기'; }
       }
       if (act === 'fix') return fixDialog(x, Number(b.dataset.no));
+      if (act === 'due') return dueDialog(x);
       if (act === 'edit') { b.disabled = true; b.textContent = '여는 중…'; return startEdit(x.id).finally(() => { if (document.body.contains(b)) { b.disabled = false; b.textContent = '점검 수정'; } }); }
       if (act === 'excel') { b.disabled = true; b.textContent = '엑셀 만드는 중'; try { await window.XLS.inspection(x); } catch (er) { toast('엑셀을 만들지 못했습니다. ' + er.message); } b.disabled = false; b.textContent = '엑셀로 받기'; }
       if (act === 'img') { b.disabled = true; const bl = await API.photoBlob(x.summaryImage); downloadBlob(bl, `${storeName(x.storeId)}_${cl.name}_${x.date}.png`); b.disabled = false; }
@@ -796,26 +818,27 @@
       <p class="why">${esc(why)}${v.note ? `. ${esc(v.note)}` : ''}</p>
       <div class="ba">
         <div><p class="ba-h">조치 전</p>${photoStrip(v.photos) || '<p class="none">사진 없음</p>'}</div>
-        <div><p class="ba-h">조치 후</p>${f ? photoStrip(f.photos) + `<p class="fix-n">${esc(f.note || '')}</p><p class="none">${esc(f.by || '')}, ${fmtTime(f.at)}</p>` : `<button class="btn-sm" data-act="fix" data-no="${it.no}">조치 완료 올리기</button>`}</div>
+        <div><p class="ba-h">조치 후</p>${f ? photoStrip(f.photos) + `<p class="fix-n">${esc(f.note || '')}</p><p class="none">${esc(f.by || '')}, ${fmtTime(f.at)}</p>${lateText(x, f) ? `<p class="late ${/지나/.test(lateText(x, f)) ? 'late-bad' : ''}">${esc(lateText(x, f))}</p>` : ''}`
+          : isLocked(x) ? '<p class="late late-bad">기한이 지나 올릴 수 없음</p>' : `<button class="btn-sm" data-act="fix" data-no="${it.no}">조치 완료 올리기</button>${openText(x) ? `<p class="late late-bad">${esc(openText(x))}</p>` : ''}`}</div>
       </div></div>`;
   }
   async function fixDialog(x, no) {
     const cl = CL[x.type]; const it = cl.items.find(i => i.no === no);
     const dlg = document.createElement('div'); dlg.className = 'sheet-pop';
     let photos = []; const fixAt = new Date().toISOString();
-    dlg.innerHTML = `<div class="pop" role="dialog" aria-label="조치 완료 올리기"><h3>${esc(it.title)}</h3><p class="pop-s">조치한 뒤 모습을 찍어 올려 주세요.</p>
+    dlg.innerHTML = `<div class="pop" role="dialog" aria-label="조치 완료 올리기"><h3>${esc(it.title)}</h3><p class="pop-s">조치한 뒤 모습을 그 자리에서 카메라로 찍어 올려 주세요. 앨범 사진은 올릴 수 없습니다.</p>
       <div id="fxPh"></div>
-      <button class="btn btn-line" id="fxAdd">${ICON.camera} 조치 후 사진 넣기</button>
-      ${isPc ? '<p class="pc-hint">사진을 이 창 위로 끌어다 놓거나, 복사한 사진을 Ctrl+V로 붙여넣어도 됩니다.</p>' : ''}
+      <button class="btn btn-line" id="fxAdd" ${isPc ? 'disabled' : ''}>${ICON.camera} 조치 후 사진 찍기</button>
+      ${isPc ? '<p class="pc-hint">조치 사진은 휴대폰 카메라로만 찍을 수 있습니다. 휴대폰에서 이 점검을 열어 올려 주세요.</p>' : ''}
       <label class="fld"><span>조치 내용</span><textarea id="fxNote" rows="3" maxlength="1000"></textarea></label>
       <label class="fld"><span>조치한 사람</span><input id="fxBy" maxlength="30" value="${esc(localStorage.getItem('inspect.manager') || '')}"></label>
       <div class="actions"><button class="btn btn-line" id="fxCancel">취소</button><button class="btn btn-main" id="fxSave">올리기</button></div></div>`;
     document.body.appendChild(dlg);
     const draw = () => { dlg.querySelector('#fxPh').innerHTML = photoStrip(photos); fillPhotos(dlg); };
     const addFix = ids => { photos = photos.concat(ids); draw(); ids.forEach(r => API.uploadPhoto(r, { inspectionId: x.id, storeId: x.storeId, no, kind: 'after' }).catch(() => {})); }; // 미리 올림
-    dlg.querySelector('#fxAdd').onclick = async () => addFix(await pickPhotos());
-    dropZone(dlg.querySelector('.pop'), null, async files => addFix(await ingestFiles(files)));
-    const prevPaste = pasteTarget; pasteTarget = async files => addFix(await ingestFiles(files));
+    dlg.querySelector('#fxAdd').onclick = async () => addFix(await pickPhotos({ camera: true }));
+    // 조치 사진은 카메라로만(12-18 과장님 결정): 끌어다 놓기·붙여넣기는 받지 않음
+    const prevPaste = pasteTarget; pasteTarget = () => toast('조치 사진은 카메라로 찍어야 올릴 수 있습니다.');
     const closeDlg = () => { pasteTarget = prevPaste; dlg.remove(); };
     dlg.querySelector('#fxCancel').onclick = async () => { for (const p of photos) await API.deleteLocalPhoto(p); closeDlg(); };
     dlg.querySelector('#fxSave').onclick = async e => {
@@ -830,6 +853,22 @@
         const nx = await API.fix(x.id, no, { photos: up, note, by, at: fixAt });
         closeDlg(); toast(nx._already ? '이미 다른 조치 완료가 올라와 있어 그 기록을 보여 드립니다.' : '조치 완료를 올렸습니다.'); renderResult(nx);
       } catch (er) { toast(er.message); e.target.disabled = false; e.target.textContent = '올리기'; }
+    };
+  }
+  async function dueDialog(x) {
+    const dlg = document.createElement('div'); dlg.className = 'sheet-pop';
+    dlg.innerHTML = `<div class="pop" role="dialog" aria-label="조치 기한 바꾸기"><h3>조치 기한 바꾸기</h3><p class="pop-s">조치가 오래 걸리는 경우에만 늘려 주세요. 기한이 ${LOCK_DAYS}일 넘게 지나면 매장에서 조치를 올릴 수 없고 최하위 등급(D)이 됩니다.</p>
+      <label class="fld"><span>새 기한</span><input id="dDate" type="date" value="${esc(x.dueDate || addDays(today(), 1))}"></label>
+      <label class="fld"><span>바꾼 사람</span><input id="dBy" maxlength="30" value="${esc(localStorage.getItem('inspect.inspector') || '')}"></label>
+      <div class="actions"><button class="btn btn-line" id="dCancel">취소</button><button class="btn btn-main" id="dSave">저장</button></div></div>`;
+    document.body.appendChild(dlg);
+    dlg.querySelector('#dCancel').onclick = () => dlg.remove();
+    dlg.querySelector('#dSave').onclick = async e => {
+      const due = dlg.querySelector('#dDate').value, by = dlg.querySelector('#dBy').value.trim();
+      if (!due) return toast('새 기한을 골라 주세요.'); if (!by) return toast('바꾼 사람 이름을 적어 주세요.');
+      e.target.disabled = true; e.target.textContent = '저장하는 중';
+      try { const nx = await API.setDue(x.id, due, by); dlg.remove(); toast(`조치 기한을 ${fmtDateY(due)}로 바꿨습니다.`); renderResult(nx); }
+      catch (er) { toast(er.message); e.target.disabled = false; e.target.textContent = '저장'; }
     };
   }
   function downloadBlob(blob, name) {
@@ -898,7 +937,14 @@
     const m = sessionStorage.getItem('inspect.hqMonth') || months[0];
     const inMonth = list.filter(x => x.date.slice(0, 7) === m);
     const latest = (sid, type) => inMonth.filter(x => x.storeId === sid && x.type === type).sort((a, b) => b.date.localeCompare(a.date) || (b.submittedAt || '').localeCompare(a.submittedAt || ''))[0];
-    const cell = x => x ? `<a href="#/r/${encodeURIComponent(x.id)}" class="cellx">${gradeTile(x.total, 'gt-sm')}<b>${num(x.total)}</b><small>${fmtDate(x.date)} ${x.by === 'hq' ? '본사' : '매장'}</small></a>` : '<span class="dash">없음</span>';
+    const cell = x => x ? `<a href="#/r/${encodeURIComponent(x.id)}" class="cellx">${gradeTileX(x, 'gt-sm')}<b>${num(x.total)}</b><small>${fmtDate(x.date)} ${esc(x.inspector || '')}</small></a>` : '<span class="dash">없음</span>';
+    // 매장 순위(12-18): 그달 마지막 점검 점수들의 평균이 높은 순. 조치 기한이 5일 넘게 지난 점검이 있는 매장은 맨 아래(최하위), 점검이 없는 매장은 그 뒤
+    const TYPES = ['mood', 'meat', 'kitchen'];
+    const ranked = STORES.map(st => {
+      const xs = TYPES.map(t => latest(st.id, t)).filter(Boolean);
+      return { st, avg: xs.length ? xs.reduce((a, b) => a + b.total, 0) / xs.length : null, lock: inMonth.some(x => x.storeId === st.id && isLocked(x)) };
+    }).sort((a, b) => (a.avg == null) - (b.avg == null) || a.lock - b.lock || (b.avg || 0) - (a.avg || 0));
+    ranked.forEach((r, i) => { const p = ranked[i - 1]; r.rank = r.avg == null ? null : p && p.avg === r.avg && p.lock === r.lock ? p.rank : i + 1; });
     const freq = {};
     for (const x of inMonth) for (const it of deducted(CL[x.type], x)) { const k = x.type + ':' + it.no; freq[k] = (freq[k] || 0) + 1; }
     const top = Object.entries(freq).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, n]) => { const [t, no] = k.split(':'); return { t, it: CL[t].items.find(i => String(i.no) === no), n }; });
@@ -915,16 +961,16 @@
       <div class="sheet kpis kpis-2">
         <div><small>이달 점검</small><b>${inMonth.length}건</b></div><div><small>남은 조치</small><b>${todo.reduce((a, b) => a + b.o, 0)}건</b></div>
       </div>
-      <h2 class="h2">매장별 <small>그달 마지막 점검</small></h2>
+      <h2 class="h2">매장별 순위 <small>그달 마지막 점검의 평균, 높은 순</small></h2>
       <div class="sheet"><table class="grid"><thead><tr><th>매장</th><th>무드</th><th>육부</th><th>주방</th></tr></thead><tbody>
-        ${STORES.map(st => `<tr><th scope="row">${esc(st.name)}</th><td>${cell(latest(st.id, 'mood'))}</td><td>${cell(latest(st.id, 'meat'))}</td><td>${cell(latest(st.id, 'kitchen'))}</td></tr>`).join('')}
+        ${ranked.map(({ st, avg, lock, rank }) => `<tr class="${lock ? 'rk-lock' : ''}"><th scope="row"><span class="rk">${rank || '-'}</span><span class="rk-n">${esc(st.name)}<small>${avg == null ? '점검 없음' : `평균 ${num(Math.round(avg * 10) / 10)}점`}${lock ? ' · 기한 지남(D)' : ''}</small></span></th>${TYPES.map(t => `<td>${cell(latest(st.id, t))}</td>`).join('')}</tr>`).join('')}
       </tbody></table></div>
       <h2 class="h2">자주 감점된 항목</h2>
       ${top.length ? `<div class="sheet">${top.map(r => `<div class="mini"><span class="mini-t">${esc(r.it.title)}<small>${esc(CL[r.t].name)}</small></span><b>${r.n}곳</b></div>`).join('')}</div>` : '<p class="empty">이달 감점 기록이 없습니다.</p>'}
       <h2 class="h2">조치가 남은 점검</h2>
-      ${todo.length ? `<div class="sheet rows">${todo.map(r => `<a class="row" href="#/r/${encodeURIComponent(r.x.id)}">${gradeTile(r.x.total)}
-        <span class="row-m"><b>${esc(storeName(r.x.storeId))} ${esc(CL[r.x.type].name)}</b><small><span>${fmtDate(r.x.date)} 점검</span><span>기한 ${fmtDate(r.x.dueDate) || '없음'}</span></small></span>
-        <span class="flags"><em class="flag ${r.late ? 'flag-red' : 'flag-wait'}">${r.late ? '기한 지남' : '조치'} ${r.o}건</em></span></a>`).join('')}</div>` : '<p class="empty">남은 조치가 없습니다.</p>'}
+      ${todo.length ? `<div class="sheet rows">${todo.map(r => `<a class="row" href="#/r/${encodeURIComponent(r.x.id)}">${gradeTileX(r.x)}
+        <span class="row-m"><b>${esc(storeName(r.x.storeId))} ${esc(CL[r.x.type].name)}</b><small><span>${fmtDate(r.x.date)} 점검</span><span>기한 ${fmtDate(r.x.dueDate) || '없음'}</span>${openText(r.x) ? `<span>${esc(openText(r.x))}</span>` : ''}</small></span>
+        <span class="flags"><em class="flag ${r.late ? 'flag-red' : 'flag-wait'}">${isLocked(r.x) ? '막힘' : r.late ? '기한 지남' : '조치'} ${r.o}건</em></span></a>`).join('')}</div>` : '<p class="empty">남은 조치가 없습니다.</p>'}
       <button class="btn btn-main" id="hqX">${yy}년 ${Number(mm)}월 취합 엑셀 받기</button>
     </main>`;
     document.getElementById('hqM').onchange = e => { sessionStorage.setItem('inspect.hqMonth', e.target.value); renderHq(list); };
@@ -954,7 +1000,7 @@
     if (e.target.closest('[data-act="logout"]') && confirm('로그아웃할까요? 다음에 들어올 때 비밀번호를 다시 넣어야 합니다. 쓰던 점검은 이 휴대폰에 남아 있습니다.')) { API.logout(); toast('로그아웃했습니다.'); go('#/'); }
   });
   window.addEventListener('hashchange', route);
-  window.APP = { CL, itemScore, grade, sections, deducted, storeName, num, downloadBlob, fmtDate };
+  window.APP = { CL, itemScore, grade, sections, deducted, storeName, num, downloadBlob, fmtDate, xGrade, isLocked };
   route();
 
   let swPending = false;

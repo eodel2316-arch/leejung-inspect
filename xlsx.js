@@ -108,7 +108,7 @@
   // 월 취합 → 매장별·점검목록·항목별 시트
   async function monthly(month, inMonth, all) {
     await load();
-    const { CL, grade, sections, deducted, storeName } = A();
+    const { CL, sections, deducted, storeName, xGrade } = A(); const gOf = x => xGrade(x).g; // 기한 5일 넘긴 점검은 D
     const wb = new ExcelJS.Workbook();
     const head = (ws, cols) => {
       ws.columns = cols;
@@ -126,9 +126,9 @@
     for (const st of window.APP_CONFIG.STORES) {
       const m = latest(st.id, 'mood'), p = latest(st.id, 'meat'), k = latest(st.id, 'kitchen');
       s1.addRow({ s: st.name,
-        m: m ? m.total : '', mg: m ? grade(m.total).g : '', md: m ? m.date : '', mb: m ? (m.by === 'hq' ? '본사' : '매장') : '',
-        p: p ? p.total : '', pg: p ? grade(p.total).g : '', pd: p ? p.date : '', pb: p ? (p.by === 'hq' ? '본사' : '매장') : '',
-        k: k ? k.total : '', kg: k ? grade(k.total).g : '', kd: k ? k.date : '', kb: k ? (k.by === 'hq' ? '본사' : '매장') : '' });
+        m: m ? m.total : '', mg: m ? gOf(m) : '', md: m ? m.date : '', mb: m ? (m.by === 'hq' ? '본사' : '매장') : '',
+        p: p ? p.total : '', pg: p ? gOf(p) : '', pd: p ? p.date : '', pb: p ? (p.by === 'hq' ? '본사' : '매장') : '',
+        k: k ? k.total : '', kg: k ? gOf(k) : '', kd: k ? k.date : '', kb: k ? (k.by === 'hq' ? '본사' : '매장') : '' });
     }
 
     const s2 = wb.addWorksheet('점검목록');
@@ -140,7 +140,7 @@
     for (const x of inMonth.slice().sort((a, b) => a.date.localeCompare(b.date))) {
       const ded = deducted(CL[x.type], x);
       s2.addRow({ d: x.date, s: storeName(x.storeId), t: CL[x.type].name, b: x.by === 'hq' ? '본사' : '매장', i: x.inspector,
-        tot: x.total, g: grade(x.total).g, c: x.confirmedAt ? `${x.confirmedBy} ${x.confirmedAt.slice(0, 10)}` : '확인 전',
+        tot: x.total, g: gOf(x), c: x.confirmedAt ? `${x.confirmedBy} ${x.confirmedAt.slice(0, 10)}` : '확인 전',
         n: ded.length, f: ded.filter(it => x.items[it.no].fix).length, due: x.dueDate || '',
         sub: secCols(x.type).map(k => `${k} ${(x.subs || {})[k]}`).join(' / ') + (x.penalty ? ` / 중대사항 추가 감점 −${x.penalty}` : ''), no: x.notes || '' });
     }

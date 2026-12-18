@@ -243,3 +243,14 @@ button { cursor: pointer; }
 .ded-list ul { margin: 6px 0 0; padding-left: 18px; }
 .ded-list li { margin: 3px 0; }
 .ded-list li small { color: var(--mute); margin-left: 4px; }
+
+/* 12-18 매장 순위·조치 기한 */
+.rk { display: inline-grid; place-items: center; min-width: 22px; height: 22px; margin-right: 8px; border-radius: 6px; background: var(--forest); color: #fff; font-size: 12px; font-weight: 700; vertical-align: top; }
+.rk-lock .rk { background: var(--bad); }
+.rk-n { display: inline-block; vertical-align: top; } .rk-n small { display: block; font-weight: 400; color: var(--mute); font-size: 12px; }
+.rk-lock .rk-n small { color: var(--bad); }
+.due-auto { margin: 4px 0 0; padding: 12px; background: var(--sheet); border: 1px solid #C9D1CB; border-radius: var(--r-ctl); }
+.due-auto small { display: block; color: var(--mute); font-size: 12.5px; }
+.due-log { display: block; color: var(--mute); font-size: 12px; }
+.late { margin: 4px 0 0; font-size: 12.5px; color: var(--ok); font-weight: 600; } .late-bad { color: var(--bad); }
+.btn-line[disabled] { opacity: .45; }

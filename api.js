@@ -241,6 +241,13 @@
       upsertCache(x); return x;
     },
 
+    async setDue(id, due, by) { // 본사만: 조치 기한 바꾸기
+      let x;
+      if (DEMO) { x = await idbGet('inspections', id); x.dueLog = (x.dueLog || []).concat([{ at: new Date().toISOString(), from: x.dueDate || '', to: due, by }]); x.dueDate = due; await idbPut('inspections', id, x); }
+      else x = (await call('setDue', { id, due, by })).inspection;
+      upsertCache(x); return x;
+    },
+
     async remove(id) {
       if (DEMO) await idbDel('inspections', id); else await call('delete', { id });
       putCache((cachedList() || []).filter(x => x.id !== id));
