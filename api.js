@@ -241,6 +241,18 @@
       upsertCache(x); return x;
     },
 
+    async editFix(id, no, edit) { // 본사만: 올라온 조치 고치기·되돌리기
+      let x;
+      if (DEMO) {
+        x = await idbGet('inspections', id); const v = x.items[no]; const f = v.fix;
+        const log = { id: edit.reqId, at: new Date().toISOString(), by: edit.editor, before: { note: f.note || '', by: f.by || '', photos: (f.photos || []).length } };
+        if (edit.cancel) { log.cancel = true; delete v.fix; }
+        else Object.assign(f, { note: edit.note, by: edit.by, photos: (f.photos || []).filter(p => edit.photos.includes(p)), editedAt: log.at, editedBy: edit.editor });
+        v.fixLog = (v.fixLog || []).concat([log]); await idbPut('inspections', id, x);
+      } else { const j = await call('editFix', { id, no, edit }); x = j.inspection; if (j.same) x = Object.assign({}, x, { _same: true }); }
+      upsertCache(x); return x;
+    },
+
     async setDue(id, due, by) { // 본사만: 조치 기한 바꾸기
       let x;
       if (DEMO) { x = await idbGet('inspections', id); x.dueLog = (x.dueLog || []).concat([{ at: new Date().toISOString(), from: x.dueDate || '', to: due, by }]); x.dueDate = due; await idbPut('inspections', id, x); }

@@ -803,6 +803,7 @@
         try { const nx = await API.confirm(x.id, name.trim()); renderResult(nx); toast(nx._already ? `이미 ${nx.confirmedBy}님이 확인했습니다.` : '점장 확인을 남겼습니다.'); } catch (er) { toast(er.message); b.disabled = false; b.textContent = '확인하기'; }
       }
       if (act === 'fix') return fixDialog(x, Number(b.dataset.no));
+      if (act === 'fixedit') return fixEditDialog(x, Number(b.dataset.no));
       if (act === 'due') return dueDialog(x);
       if (act === 'edit') { b.disabled = true; b.textContent = '여는 중…'; return startEdit(x.id).finally(() => { if (document.body.contains(b)) { b.disabled = false; b.textContent = '점검 수정'; } }); }
       if (act === 'excel') { b.disabled = true; b.textContent = '엑셀 만드는 중'; try { await window.XLS.inspection(x); } catch (er) { toast('엑셀을 만들지 못했습니다. ' + er.message); } b.disabled = false; b.textContent = '엑셀로 받기'; }
@@ -815,7 +816,8 @@
     };
   }
   function dedCard(cl, x, it) {
-    const v = x.items[it.no]; const f = v.fix;
+    const v = x.items[it.no]; const f = v.fix; const hq = API.session().role === 'hq';
+    const log = (v.fixLog || []).map(l => `<small class="due-log">${fmtTime(l.at)} ${esc(l.by || '본사')}: ${l.cancel ? '조치를 되돌림(매장이 다시 올림)' : '조치를 고침'}</small>`).join('');
     const why = cl.scoring === 'deduct' ? [v.light ? `가벼운 문제 ${v.light}건` : '', v.big ? `큰 문제 ${v.big}건` : ''].filter(Boolean).join(', ') : (v.level === 'half' ? '일부만 지켜짐' : '안 지켜짐');
     return `<div class="ded ${f ? 'is-fixed' : ''}">
       <div class="it-h"><span class="no">${it.no}</span><h4>${esc(it.title)}</h4><span class="pts"><b>${num(v.score)}</b>/${it.max}점</span></div>
@@ -823,8 +825,8 @@
       ${v.edu ? '<p class="edu-tag">교육조치 · 사진 없이 교육 내용으로 완료</p>' : ''}
       <div class="ba">
         <div><p class="ba-h">조치 전</p>${photoStrip(v.photos) || '<p class="none">사진 없음</p>'}</div>
-        <div><p class="ba-h">${v.edu ? '교육 조치' : '조치 후'}</p>${f ? photoStrip(f.photos) + `<p class="fix-n">${f.kind === 'edu' ? '<b>교육</b> ' : ''}${esc(f.note || '')}</p><p class="none">${esc(f.by || '')}, ${fmtTime(f.at)}</p>${lateText(x, f) ? `<p class="late ${/지나/.test(lateText(x, f)) ? 'late-bad' : ''}">${esc(lateText(x, f))}</p>` : ''}`
-          : isLocked(x) ? '<p class="late late-bad">기한이 지나 올릴 수 없음</p>' : `<button class="btn-sm" data-act="fix" data-no="${it.no}">${v.edu ? '교육 완료 올리기' : '조치 완료 올리기'}</button>${openText(x) ? `<p class="late late-bad">${esc(openText(x))}</p>` : ''}`}</div>
+        <div><p class="ba-h">${v.edu ? '교육 조치' : '조치 후'}</p>${f ? photoStrip(f.photos) + `<p class="fix-n">${f.kind === 'edu' ? '<b>교육</b> ' : ''}${esc(f.note || '')}</p><p class="none">${esc(f.by || '')}, ${fmtTime(f.at)}</p>${hq ? `<button class="btn-sm" data-act="fixedit" data-no="${it.no}">조치 수정</button>` : ''}${lateText(x, f) ? `<p class="late ${/지나/.test(lateText(x, f)) ? 'late-bad' : ''}">${esc(lateText(x, f))}</p>` : ''}`
+          : isLocked(x) ? '<p class="late late-bad">기한이 지나 올릴 수 없음</p>' : `<button class="btn-sm" data-act="fix" data-no="${it.no}">${v.edu ? '교육 완료 올리기' : '조치 완료 올리기'}</button>${openText(x) ? `<p class="late late-bad">${esc(openText(x))}</p>` : ''}`}${log}</div>
       </div></div>`;
   }
   async function fixDialog(x, no) {
@@ -879,6 +881,48 @@
         const nx = await API.fix(x.id, no, { kind: 'edu', photos: [], note, by, at: fixAt });
         dlg.remove(); toast(nx._already ? '이미 다른 조치 완료가 올라와 있어 그 기록을 보여 드립니다.' : '교육 완료를 올렸습니다.'); renderResult(nx);
       } catch (er) { toast(er.message); e.target.disabled = false; e.target.textContent = '올리기'; }
+    };
+  }
+  // 본사만: 올라온 조치 고치기(12-18 과장님). 내용·조치한 사람 고치기, 잘못 올라온 사진 빼기, 조치 되돌리기(매장이 다시 올림)
+  function fixEditDialog(x, no) {
+    const it = CL[x.type].items.find(i => i.no === no); const f = x.items[no].fix; if (!f) return;
+    const edu = f.kind === 'edu'; let keep = (f.photos || []).slice(); const reqId = API.uid();
+    const dlg = document.createElement('div'); dlg.className = 'sheet-pop';
+    dlg.innerHTML = `<div class="pop" role="dialog" aria-label="조치 수정"><h3>${esc(it.title)}</h3><p class="pop-s">매장이 올린 ${edu ? '교육 조치' : '조치'}를 고칩니다. 고친 기록은 이 항목 아래에 남습니다.</p>
+      ${edu ? '' : '<p class="pop-s">잘못 올라온 사진은 ×로 뺄 수 있습니다. 사진을 새로 받아야 하면 아래 「조치 되돌리기」를 눌러 매장이 다시 올리게 하세요.</p><div id="fePh"></div>'}
+      <label class="fld"><span>${edu ? '교육 내용' : '조치 내용'}</span><textarea id="feNote" rows="3" maxlength="1000">${esc(f.note || '')}</textarea></label>
+      <label class="fld"><span>${edu ? '교육한 사람' : '조치한 사람'}</span><input id="feBy" maxlength="30" value="${esc(f.by || '')}"></label>
+      <label class="fld"><span>고친 사람</span><input id="feEd" maxlength="30" value="${esc(localStorage.getItem('inspect.inspector') || '')}"></label>
+      <div class="actions"><button class="btn btn-line" id="feCancel">닫기</button><button class="btn btn-main" id="feSave">저장</button></div>
+      <button class="btn btn-quiet" id="feUndo">조치 되돌리기</button></div>`;
+    document.body.appendChild(dlg);
+    const draw = () => { const el = dlg.querySelector('#fePh'); if (!el) return; el.innerHTML = photoStrip(keep, true) || '<p class="none">남은 사진 없음</p>'; fillPhotos(dlg); };
+    draw();
+    dlg.onclick = ev => {
+      const t = ev.target.closest('[data-act]'); if (!t) return;
+      if (t.dataset.act === 'delphoto') { ev.stopPropagation(); keep = keep.filter(r => r !== t.dataset.ref); draw(); }
+      else if (t.dataset.act === 'zoom') zoom(t.src);
+    };
+    const editor = () => { const n = dlg.querySelector('#feEd').value.trim(); if (!n) toast('고친 사람 이름을 적어 주세요.'); else localStorage.setItem('inspect.inspector', n); return n; };
+    const send = async (btn, edit, label, done) => {
+      btn.disabled = true; const old = btn.textContent; btn.textContent = label;
+      try { const nx = await API.editFix(x.id, no, Object.assign({ reqId, base: f.editedAt || f.at }, edit)); dlg.remove(); toast(nx._same ? '바뀐 내용이 없습니다.' : done); renderResult(nx); }
+      catch (er) { toast(er.message); btn.disabled = false; btn.textContent = old; }
+    };
+    dlg.querySelector('#feCancel').onclick = () => dlg.remove();
+    dlg.querySelector('#feSave').onclick = e => {
+      const note = dlg.querySelector('#feNote').value.trim(), by = dlg.querySelector('#feBy').value.trim();
+      if (edu && !note) return toast('교육 내용을 비울 수 없습니다.');
+      if (!by) return toast((edu ? '교육한' : '조치한') + ' 사람 이름을 적어 주세요.');
+      if (!edu && !keep.length) return toast('사진을 모두 뺄 수는 없습니다. 사진이 잘못됐으면 「조치 되돌리기」를 눌러 주세요.');
+      const ed = editor(); if (!ed) return;
+      send(e.target, { note, by, photos: keep, editor: ed }, '저장하는 중', '조치를 고쳤습니다.');
+    };
+    dlg.querySelector('#feUndo').onclick = e => {
+      const ed = editor(); if (!ed) return;
+      const lockMsg = isLocked(x) ? `\n지금은 조치 기한(${fmtDateY(x.dueDate)})이 ${LOCK_DAYS}일 넘게 지나 매장이 다시 올릴 수 없습니다. 되돌린 뒤 기한을 늘려 주세요.` : '';
+      if (!confirm(`이 조치를 되돌릴까요?\n올라온 ${edu ? '교육 내용' : '사진·내용'}이 조치 완료에서 빠지고, 매장이 다시 올려야 합니다.${lockMsg}`)) return;
+      send(e.target, { cancel: true, editor: ed }, '되돌리는 중', '조치를 되돌렸습니다. 매장이 다시 올려야 합니다.');
     };
   }
   async function dueDialog(x) {
