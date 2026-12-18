@@ -43,26 +43,29 @@
       ws.getCell('A33').value = x.notes || '';
       ws.getCell('A35').value = x.dueDate ? '조치 기한 : ' + korDate(x.dueDate) : '';
     } else {
-      ws.getCell('E3').value = `육부장(점검자) : ${who}     점장 : ${mgr}`;
+      // 육부·주방은 같은 칸 배치(G 득점·I 비고), 특이사항 줄만 다름(육부 39, 주방 52)
+      const L = x.type === 'kitchen' ? { who: '주방장', note: 52 } : { who: '육부장', note: 39 };
+      ws.getCell('E3').value = `${L.who}(점검자) : ${who}     점장 : ${mgr}`;
       for (const it of cl.items) {
         const v = x.items[it.no];
         ws.getCell('G' + it.row).value = v.score;
         ws.getCell('I' + it.row).value = noteText(cl, v);
       }
       // 조치 기한을 앞에 둠(특이사항이 아주 길어 칸 높이 한도에 걸려도 기한은 인쇄되게)
-      ws.getCell('A39').value = (x.dueDate ? '조치 기한 : ' + korDate(x.dueDate) + '\n' : '') + '특이사항 : ' + (x.notes || '');
-      ws.getCell('A39').alignment = { wrapText: true, vertical: 'top' };
-      try { ws.mergeCells('A39:I39'); } catch (e) { /* 이미 합쳐짐 */ }
+      const N = 'A' + L.note;
+      ws.getCell(N).value = (x.dueDate ? '조치 기한 : ' + korDate(x.dueDate) + '\n' : '') + '특이사항 : ' + (x.notes || '');
+      ws.getCell(N).alignment = { wrapText: true, vertical: 'top' };
+      try { ws.mergeCells(`A${L.note}:I${L.note}`); } catch (e) { /* 이미 합쳐짐 */ }
       // 칸 높이: 엔터로 나눈 줄마다 (글자 수 ÷ 60, 올림) 줄씩 더함
-      const lines = String(ws.getCell('A39').value).split(/\r?\n/).reduce((a, l) => a + Math.max(1, Math.ceil(l.length / 60)), 0);
-      ws.getRow(39).height = Math.min(200, 18 * Math.max(2, lines));
-      ws.pageSetup.printArea = 'A1:I39'; // 인쇄할 때 특이사항·조치 기한이 빠지지 않게
+      const lines = String(ws.getCell(N).value).split(/\r?\n/).reduce((a, l) => a + Math.max(1, Math.ceil(l.length / 60)), 0);
+      ws.getRow(L.note).height = Math.min(200, 18 * Math.max(2, lines));
+      ws.pageSetup.printArea = 'A1:I' + L.note; // 인쇄할 때 특이사항·조치 기한이 빠지지 않게
     }
-    fillResults(ws, x.type);
+    fillResults(ws, x.type, cl);
     await save(wb, `${store}_${cl.name}_${x.date}.xlsx`);
   }
   // 양식의 합계·소계·등급 수식은 그대로 두고 결과도 함께 적음(휴대폰 미리보기·다시 계산 안 하는 프로그램에서도 점수가 보이게)
-  function fillResults(ws, type) {
+  function fillResults(ws, type, cl) {
     const num = a => { const v = ws.getCell(a).value; return typeof v === 'number' ? v : (v && typeof v.result === 'number' ? v.result : null); };
     const sum = (col, a, b) => { let t = 0, n = 0; for (let r = a; r <= b; r++) { const v = num(col + r); if (v != null) { t += v; n++; } } return { t: Math.round(t * 10) / 10, n }; };
     const gr = t => t >= 90 ? 'A (우수)' : t >= 80 ? 'B (양호)' : t >= 70 ? 'C (보통)' : 'D (개선 필요)';
@@ -76,6 +79,16 @@
       ws.getCell('H30').value = { formula: 'IF(COUNT(H6:H29)=0,"",SUM(H6:H29))', result: t.t };
       ws.getCell('G3').value = { formula: 'H30', result: t.t };
       const f = ws.getCell('I3').formula; if (f) ws.getCell('I3').value = { formula: f, result: gr(t.t) };
+    } else if (type === 'kitchen') {
+      // 합계 38줄, 중대사항 추가 감점 39줄, 최종 점수 40줄
+      const last = 5 + cl.items.length, T = last + 1, P = last + 2, FIN = last + 3;
+      const crit = cl.items.filter(it => it.crit).map(it => it.row);
+      const t = sum('G', 6, last); const c0 = crit.filter(r => num('G' + r) === 0).length; const pen = -(cl.penalty || 0) * c0;
+      const fin = Math.max(0, Math.round((t.t + pen) * 10) / 10);
+      const keep = (a, result) => { const f = ws.getCell(a).formula; if (f) ws.getCell(a).value = { formula: f, result }; };
+      keep('G' + T, t.t); keep('G' + P, pen); keep('G' + FIN, fin); keep('H' + FIN, fin + '점');
+      ws.getCell('G3').value = { formula: 'H' + FIN, result: fin + '점' };
+      keep('I3', gr(fin));
     } else {
       const t = sum('G', 6, 27);
       ws.getCell('G28').value = { formula: 'SUM(G6:G27)', result: t.t };
@@ -108,12 +121,14 @@
     const s1 = wb.addWorksheet('매장별');
     head(s1, [{ header: '매장', key: 's', width: 20 },
       { header: '무드 점수', key: 'm', width: 10 }, { header: '무드 등급', key: 'mg', width: 10 }, { header: '무드 점검일', key: 'md', width: 12 }, { header: '무드 구분', key: 'mb', width: 10 },
-      { header: '육부 점수', key: 'p', width: 10 }, { header: '육부 등급', key: 'pg', width: 10 }, { header: '육부 점검일', key: 'pd', width: 12 }, { header: '육부 구분', key: 'pb', width: 10 }]);
+      { header: '육부 점수', key: 'p', width: 10 }, { header: '육부 등급', key: 'pg', width: 10 }, { header: '육부 점검일', key: 'pd', width: 12 }, { header: '육부 구분', key: 'pb', width: 10 },
+      { header: '주방 점수', key: 'k', width: 10 }, { header: '주방 등급', key: 'kg', width: 10 }, { header: '주방 점검일', key: 'kd', width: 12 }, { header: '주방 구분', key: 'kb', width: 10 }]);
     for (const st of window.APP_CONFIG.STORES) {
-      const m = latest(st.id, 'mood'), p = latest(st.id, 'meat');
+      const m = latest(st.id, 'mood'), p = latest(st.id, 'meat'), k = latest(st.id, 'kitchen');
       s1.addRow({ s: st.name,
         m: m ? m.total : '', mg: m ? grade(m.total).g : '', md: m ? m.date : '', mb: m ? (m.by === 'hq' ? '본사' : '매장') : '',
-        p: p ? p.total : '', pg: p ? grade(p.total).g : '', pd: p ? p.date : '', pb: p ? (p.by === 'hq' ? '본사' : '매장') : '' });
+        p: p ? p.total : '', pg: p ? grade(p.total).g : '', pd: p ? p.date : '', pb: p ? (p.by === 'hq' ? '본사' : '매장') : '',
+        k: k ? k.total : '', kg: k ? grade(k.total).g : '', kd: k ? k.date : '', kb: k ? (k.by === 'hq' ? '본사' : '매장') : '' });
     }
 
     const s2 = wb.addWorksheet('점검목록');
@@ -127,7 +142,7 @@
       s2.addRow({ d: x.date, s: storeName(x.storeId), t: CL[x.type].name, b: x.by === 'hq' ? '본사' : '매장', i: x.inspector,
         tot: x.total, g: grade(x.total).g, c: x.confirmedAt ? `${x.confirmedBy} ${x.confirmedAt.slice(0, 10)}` : '확인 전',
         n: ded.length, f: ded.filter(it => x.items[it.no].fix).length, due: x.dueDate || '',
-        sub: secCols(x.type).map(k => `${k} ${(x.subs || {})[k]}`).join(' / '), no: x.notes || '' });
+        sub: secCols(x.type).map(k => `${k} ${(x.subs || {})[k]}`).join(' / ') + (x.penalty ? ` / 중대사항 추가 감점 −${x.penalty}` : ''), no: x.notes || '' });
     }
 
     const s3 = wb.addWorksheet('항목별');

@@ -1,4 +1,4 @@
-// 이정그룹 매장 점검 앱 (무드·육부)
+// 이정그룹 매장 점검 앱 (무드·육부·주방)
 (function () {
   const CFG = window.APP_CONFIG;
   const CL = window.CHECKLISTS;
@@ -57,7 +57,11 @@
       subs[sec.name] = sub; total += sub;
     }
     const critical = cl.scoring === 'level' ? cl.items.filter(it => it.level === '상' && itemScore(cl, it, items[it.no]) === 0).map(it => it.no) : [];
-    return { total, done, count: cl.items.length, subs, critical, grade: grade(total) };
+    // 주방 점검: 중대사항(crit)이 0점이면 그 항목 0점에 더해 총점에서 penalty 점을 더 뺌(스타필드 SGS 점검 방식)
+    const crit0 = cl.items.filter(it => it.crit && itemScore(cl, it, items[it.no]) === 0).length;
+    const penalty = (cl.penalty || 0) * crit0;
+    if (penalty) total = Math.max(0, total - penalty);
+    return { total, done, count: cl.items.length, subs, critical, penalty, grade: grade(total) };
   }
   const deducted = (cl, x) => cl.items.filter(it => { const v = x.items[it.no]; return v && v.score != null && v.score < it.max; });
   const openFixes = x => deducted(CL[x.type], x).filter(it => !x.items[it.no].fix).length;
@@ -234,7 +238,7 @@
     $app.innerHTML = `<main class="login">
         <img class="logo-h" src="icons/logo-h.png" alt="LEEJUNG GROUP · HANWOO DINING & SUPPLY">
         <h1>매장 점검</h1>
-        <p class="lead">무드 점검과 육부 점검을 휴대폰으로 기록합니다.</p>
+        <p class="lead">무드·육부·주방 점검을 휴대폰으로 기록합니다.</p>
         <label class="fld"><span>매장</span>
           <select id="lgStore">
             <option value="">매장을 고르세요</option>
@@ -287,7 +291,7 @@
     const drawStarts = async () => {
       const sid = curStore(); const box = document.getElementById('starts'); if (!box) return;
       const parts = [];
-      for (const t of ['mood', 'meat']) {
+      for (const t of ['mood', 'meat', 'kitchen']) {
         const dr = await API.loadDraft(sid + ':' + t);
         const sm = dr ? summarize(CL[t], dr.items) : null;
         parts.push(`<button class="start start-${t}" data-start="${t}">
@@ -473,14 +477,15 @@
         ${(s.light || s.big) ? `<button class="undo" data-act="undo" data-no="${it.no}">감점 하나 취소</button>` : ''}
         <dl class="ex"><dt>가벼운 문제</dt><dd>${esc(it.light)}</dd><dt>큰 문제</dt><dd>${esc(it.big)}</dd></dl>`;
     } else {
-      ctrl = `<div class="seg3" role="group" aria-label="${esc(it.title)} 채점">
+      ctrl = `<div class="seg3${it.crit ? ' seg3-2' : ''}" role="group" aria-label="${esc(it.title)} 채점">
           <button class="${s.level === 'full' ? 'on-ok' : ''}" data-act="lv" data-lv="full" data-no="${it.no}">잘 지켜짐<small>${it.max}점</small></button>
-          <button class="${s.level === 'half' ? 'on-part' : ''}" data-act="lv" data-lv="half" data-no="${it.no}">일부만<small>${num(it.max / 2)}점</small></button>
-          <button class="${s.level === 'zero' ? 'on-bad' : ''}" data-act="lv" data-lv="zero" data-no="${it.no}">안 지켜짐<small>0점</small></button>
+          ${it.crit ? '' : `<button class="${s.level === 'half' ? 'on-part' : ''}" data-act="lv" data-lv="half" data-no="${it.no}">일부만<small>${num(it.max / 2)}점</small></button>`}
+          <button class="${s.level === 'zero' ? 'on-bad' : ''}" data-act="lv" data-lv="zero" data-no="${it.no}">안 지켜짐<small>${it.crit && cl.penalty ? `0점, 총점 −${cl.penalty}` : '0점'}</small></button>
         </div>
-        ${it.level === '상' && s.level === 'zero' ? '<p class="alert">중요도 상 항목이 0점입니다. 오늘 바로 고치고 재교육하세요.</p>' : ''}`;
+        ${it.crit && s.level === 'zero' ? `<p class="alert">중대사항 위반입니다. 이 항목 0점에 더해 총점에서 ${cl.penalty}점을 더 뺍니다. 오늘 바로 고치세요.</p>`
+          : it.level === '상' && s.level === 'zero' ? '<p class="alert">중요도 상 항목이 0점입니다. 오늘 바로 고치고 재교육하세요.</p>' : ''}`;
     }
-    const lv = it.level ? `<em class="lv lv-${it.level === '상' ? 'h' : it.level === '중' ? 'm' : 'l'}">중요도 ${esc(it.level)}</em>` : '';
+    const lv = it.level ? `<em class="lv lv-${it.level === '상' ? 'h' : it.level === '중' ? 'm' : 'l'}">${it.crit ? '중대사항' : '중요도 ' + esc(it.level)}</em>` : '';
     const n = (s.photos || []).length;
     el.innerHTML = `
       <div class="it-h"><span class="no">${it.no}</span><h4>${esc(it.title)}</h4><span class="pts">${sc == null ? '' : `<b>${num(sc)}</b>/`}${it.max}점</span></div>
@@ -531,7 +536,8 @@
       return `<li><b>${it.no}</b> ${esc(it.title)} <small>${esc(why)} · ${num(itemScore(cl, it, v))}/${it.max}점</small></li>`; }).join('');
     $app.innerHTML = bar(editId ? '고친 내용 저장' : '마무리', checkPath(type, storeId, editId)) + `<main class="page">
       ${seal(sm.total, `${esc(storeName(storeId))} ${esc(cl.name)}`, editId && D.origTotal != null && D.origTotal !== sm.total ? `처음 ${num(D.origTotal)}점에서 바뀜` : (ded.length ? `감점 항목 ${ded.length}개` : '감점 없음'))}
-      ${sm.critical.length ? `<p class="alert">중요도 상 항목 ${sm.critical.length}개가 0점입니다. 오늘 바로 조치가 필요합니다.</p>` : ''}
+      ${sm.penalty ? `<p class="alert">중대사항 위반 ${sm.penalty / cl.penalty}건: 총점에서 ${sm.penalty}점을 더 뺐습니다. 오늘 바로 조치가 필요합니다.</p>`
+        : sm.critical.length ? `<p class="alert">중요도 상 항목 ${sm.critical.length}개가 0점입니다. 오늘 바로 조치가 필요합니다.</p>` : ''}
       ${ded.length ? `<details class="rules ded-list" open><summary>감점 항목 ${ded.length}개</summary><ul>${dedList}</ul></details>` : ''}
       <div class="form">
         <label class="fld"><span>점검일</span><input id="fDate" type="date" value="${esc(D.date)}"></label>
@@ -625,7 +631,7 @@
     const insp = {
       id, type: d.type, storeId: d.storeId, storeName: storeName(d.storeId), by: d.by, date: d.date,
       inspector: d.inspector, notes: d.notes, dueDate: d.dueDate, items: {},
-      total: sm.total, grade: sm.grade.g, subs: sm.subs, critical: sm.critical,
+      total: sm.total, grade: sm.grade.g, subs: sm.subs, critical: sm.critical, ...(sm.penalty ? { penalty: sm.penalty } : {}),
       max: Object.fromEntries(cl.items.map(it => [it.no, it.max])),
       titles: Object.fromEntries(cl.items.map(it => [it.no, it.title])),
       startedAt: d.startedAt, submittedAt: new Date().toISOString(), confirmedAt: null, confirmedBy: null
@@ -732,7 +738,8 @@
     const fixedN = ded.filter(it => x.items[it.no].fix).length;
     $app.innerHTML = bar(cl.name + ' 결과', '#/') + `<main class="page">
       ${seal(x.total, `${esc(storeName(x.storeId))} ${esc(cl.name)}`, diff == null ? '첫 점검' : `지난번보다 ${diff >= 0 ? '+' : ''}${num(diff)}점`)}
-      ${x.critical && x.critical.length ? `<p class="alert">중요도 상 0점: ${x.critical.map(n => esc(cl.items.find(i => i.no === n).title)).join(', ')}. 오늘 바로 고치고 재교육하세요.</p>` : ''}
+      ${x.penalty ? `<p class="alert">중대사항 위반: ${x.critical.map(n => esc(cl.items.find(i => i.no === n).title)).join(', ')}. 총점에서 ${num(x.penalty)}점을 더 뺐습니다. 오늘 바로 고치세요.</p>`
+        : x.critical && x.critical.length ? `<p class="alert">중요도 상 0점: ${x.critical.map(n => esc(cl.items.find(i => i.no === n).title)).join(', ')}. 오늘 바로 고치고 재교육하세요.</p>` : ''}
       <dl class="facts">
         <dt>점검일</dt><dd>${fmtDateY(x.date)}</dd>
         <dt>구분</dt><dd>${byName(x.by)}</dd>
@@ -744,7 +751,8 @@
       <button class="btn btn-line" data-act="edit" id="editBtn">점검 수정</button>
       <h2 class="h2">구분별 점수</h2>
       <div class="sheet bars">${secs.map(sec => { const v = (x.subs || {})[sec.name] || 0; return `
-        <div class="bar-r"><span>${esc(sec.name)}</span><span class="bar-l"><i class="${v === sec.max ? 'full' : ''}" style="width:${v / sec.max * 100}%"></i></span><b>${num(v)}<small>/${sec.max}</small></b></div>`; }).join('')}</div>
+        <div class="bar-r"><span>${esc(sec.name)}</span><span class="bar-l"><i class="${v === sec.max ? 'full' : ''}" style="width:${v / sec.max * 100}%"></i></span><b>${num(v)}<small>/${sec.max}</small></b></div>`; }).join('')}
+        ${x.penalty ? `<div class="bar-r bar-pen"><span>중대사항 추가 감점</span><span></span><b>−${num(x.penalty)}</b></div>` : ''}</div>
       <h2 class="h2">감점 항목 <small>${ded.length ? `조치 ${fixedN}/${ded.length}` : ''}</small></h2>
       ${ded.length ? `<div class="sheet">${ded.map(it => dedCard(cl, x, it)).join('')}</div>` : '<p class="empty">감점 항목이 없습니다.</p>'}
       ${x.notes ? `<h2 class="h2">특이사항</h2><p class="sheet notes">${esc(x.notes)}</p>` : ''}
@@ -832,7 +840,7 @@
   // ---------- 결과 그림(카톡용) ----------
   async function summaryImage(x) {
     const cl = CL[x.type]; const g = grade(x.total); const secs = sections(cl); const ded = deducted(cl, x);
-    const W = 900, rowH = 46; const H = 360 + secs.length * rowH + 70 + Math.min(ded.length, 10) * 40 + 70;
+    const W = 900, rowH = 46; const H = 360 + (secs.length + (x.penalty ? 1 : 0)) * rowH + 70 + Math.min(ded.length, 10) * 40 + 70;
     const c = document.createElement('canvas'); c.width = W; c.height = H; const t = c.getContext('2d');
     const F = '"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif';
     const GC = { A: '#2D6A4F', B: '#2F5E86', C: '#B6731A', D: '#9E3324' };
@@ -857,13 +865,18 @@
       t.fillStyle = '#1B1F1D'; t.font = `bold 22px ${F}`; t.textAlign = 'right'; t.fillText(`${num(v)} / ${sec.max}`, W - 48, y + 24); t.textAlign = 'left';
       y += rowH;
     }
+    if (x.penalty) {
+      t.fillStyle = '#9E3324'; t.font = `22px ${F}`; t.fillText('중대사항 추가 감점', 48, y + 22);
+      t.font = `bold 22px ${F}`; t.textAlign = 'right'; t.fillText(`−${num(x.penalty)}`, W - 48, y + 24); t.textAlign = 'left';
+      y += rowH;
+    }
     y += 34; t.fillStyle = '#08261C'; t.font = `bold 24px ${F}`; t.fillText(ded.length ? `감점 항목 ${ded.length}개` : '감점 항목 없음', 48, y); y += 10;
     for (const it of ded.slice(0, 10)) {
       const v = x.items[it.no]; y += 40;
       const crit = x.critical && x.critical.includes(it.no);
       t.fillStyle = crit ? '#9E3324' : '#1B1F1D'; t.font = `22px ${F}`;
       let label = `${it.no}. ${it.title}`; if (label.length > 26) label = label.slice(0, 25) + '…';
-      t.fillText(label + (crit ? '  (중요도 상 0점)' : ''), 48, y);
+      t.fillText(label + (crit ? (it.crit ? '  (중대사항)' : '  (중요도 상 0점)') : ''), 48, y);
       t.fillStyle = '#1B1F1D'; t.font = `bold 22px ${F}`; t.textAlign = 'right'; t.fillText(`${num(v.score)} / ${it.max}`, W - 48, y); t.textAlign = 'left';
     }
     if (ded.length > 10) { y += 40; t.fillStyle = '#6E6A63'; t.font = `20px ${F}`; t.fillText(`외 ${ded.length - 10}개`, 48, y); }
@@ -896,13 +909,15 @@
     const [yy, mm] = m.split('-');
     $app.innerHTML = bar('전 매장 취합', '#/') + `<main class="page">
       <label class="fld"><span>월</span><select id="hqM">${months.map(x => { const [a, b] = x.split('-'); return `<option value="${x}" ${x === m ? 'selected' : ''}>${a}년 ${Number(b)}월</option>`; }).join('')}</select></label>
-      <div class="sheet kpis">
-        <div><small>무드 평균</small><b>${avg('mood')}</b></div><div><small>육부 평균</small><b>${avg('meat')}</b></div>
+      <div class="sheet kpis kpis-3">
+        <div><small>무드 평균</small><b>${avg('mood')}</b></div><div><small>육부 평균</small><b>${avg('meat')}</b></div><div><small>주방 평균</small><b>${avg('kitchen')}</b></div>
+      </div>
+      <div class="sheet kpis kpis-2">
         <div><small>이달 점검</small><b>${inMonth.length}건</b></div><div><small>남은 조치</small><b>${todo.reduce((a, b) => a + b.o, 0)}건</b></div>
       </div>
       <h2 class="h2">매장별 <small>그달 마지막 점검</small></h2>
-      <div class="sheet"><table class="grid"><thead><tr><th>매장</th><th>무드</th><th>육부</th></tr></thead><tbody>
-        ${STORES.map(st => `<tr><th scope="row">${esc(st.name)}</th><td>${cell(latest(st.id, 'mood'))}</td><td>${cell(latest(st.id, 'meat'))}</td></tr>`).join('')}
+      <div class="sheet"><table class="grid"><thead><tr><th>매장</th><th>무드</th><th>육부</th><th>주방</th></tr></thead><tbody>
+        ${STORES.map(st => `<tr><th scope="row">${esc(st.name)}</th><td>${cell(latest(st.id, 'mood'))}</td><td>${cell(latest(st.id, 'meat'))}</td><td>${cell(latest(st.id, 'kitchen'))}</td></tr>`).join('')}
       </tbody></table></div>
       <h2 class="h2">자주 감점된 항목</h2>
       ${top.length ? `<div class="sheet">${top.map(r => `<div class="mini"><span class="mini-t">${esc(r.it.title)}<small>${esc(CL[r.t].name)}</small></span><b>${r.n}곳</b></div>`).join('')}</div>` : '<p class="empty">이달 감점 기록이 없습니다.</p>'}
