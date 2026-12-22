@@ -88,7 +88,7 @@
       const keep = (a, result) => { const f = ws.getCell(a).formula; if (f) ws.getCell(a).value = { formula: f, result }; };
       keep('G' + T, t.t); keep('G' + P, pen); keep('G' + FIN, fin); keep('H' + FIN, fin + '점');
       ws.getCell('G3').value = { formula: 'H' + FIN, result: fin + '점' };
-      keep('I3', gr(fin));
+      if (c0) ws.getCell('I3').value = 'KO (중대사항 위반)'; else keep('I3', gr(fin));
     } else {
       const t = sum('G', 6, 27);
       ws.getCell('G28').value = { formula: 'SUM(G6:G27)', result: t.t };

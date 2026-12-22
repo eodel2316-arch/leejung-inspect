@@ -99,6 +99,8 @@ button { cursor: pointer; }
 .gt-sm { width: 22px; height: 22px; font-size: 12px; border-radius: 4px; }
 .gt-lg { width: 64px; height: 64px; font-size: 32px; border-radius: 12px; }
 .gA { background: var(--ok); } .gB { background: var(--blue); } .gC { background: var(--part); } .gD { background: var(--bad); }
+.gKO { background: var(--ink); box-shadow: inset 0 0 0 2px var(--bad); letter-spacing: -0.5px; } /* 중대사항 위반 */
+.gt-sm.gKO { width: 26px; font-size: 11px; }
 
 /* 점검 화면 */
 .progress { position: sticky; top: calc(56px + env(safe-area-inset-top)); z-index: 15; display: flex; align-items: center; gap: 12px;

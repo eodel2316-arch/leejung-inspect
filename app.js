@@ -36,7 +36,10 @@
     if (cl.scoring === 'deduct') return Math.max(0, it.max - (st.light || 0) - 3 * (st.big || 0));
     return { full: it.max, half: it.max / 2, zero: 0 }[st.level] ?? null;
   }
-  function grade(total) {
+  // 12-22 과장님: 주방 점검에서 중대사항(6개)이 하나라도 안 지켜지면 등급 대신 KO(점수는 그대로 −10점씩)
+  const KO = { g: 'KO', label: '중대사항 위반' };
+  function grade(total, pen) {
+    if (pen) return KO;
     for (const [min, g, label] of CL.grades) if (total >= min) return { g, label };
     return { g: 'D', label: '개선 필요' };
   }
@@ -61,7 +64,7 @@
     const crit0 = cl.items.filter(it => it.crit && itemScore(cl, it, items[it.no]) === 0).length;
     const penalty = (cl.penalty || 0) * crit0;
     if (penalty) total = Math.max(0, total - penalty);
-    return { total, done, count: cl.items.length, subs, critical, penalty, grade: grade(total) };
+    return { total, done, count: cl.items.length, subs, critical, penalty, grade: grade(total, penalty) };
   }
   const deducted = (cl, x) => cl.items.filter(it => { const v = x.items[it.no]; return v && v.score != null && v.score < it.max; });
   const openFixes = x => deducted(CL[x.type], x).filter(it => !x.items[it.no].fix).length;
@@ -73,7 +76,7 @@
   const daysFrom = (a, b) => Math.round((new Date(b + 'T00:00:00') - new Date(a + 'T00:00:00')) / 864e5);
   const lockDay = x => x.dueDate ? addDays(x.dueDate, LOCK_DAYS) : null; // 이 날까지는 늦게라도 올릴 수 있음
   const isLocked = x => !!(x.dueDate && openFixes(x) && today() > lockDay(x));
-  const xGrade = x => isLocked(x) ? { g: 'D', label: '조치 기한 지남' } : grade(x.total);
+  const xGrade = x => x.penalty ? KO : isLocked(x) ? { g: 'D', label: '조치 기한 지남' } : grade(x.total);
   const lateText = (x, f) => { if (!x.dueDate) return ''; const n = daysFrom(x.dueDate, ymdOf(f.at)); return n > 0 ? `기한 ${n}일 지나 올림` : '기한 안에 올림'; };
   const openText = x => { if (!x.dueDate || today() <= x.dueDate) return ''; const n = daysFrom(x.dueDate, today()); return isLocked(x) ? `기한 ${n}일 지남 · 조치 막힘` : `기한 ${n}일 지남 · ${fmtDate(lockDay(x))}까지 올리지 않으면 막힘`; };
 
@@ -475,7 +478,7 @@
     document.getElementById('prog').innerHTML = `
       <span class="pg-n"><b>${sm.done}</b>/${sm.count}</span>
       <span class="pg-line"><i style="width:${pct}%"></i></span>
-      <span class="pg-s"><b>${num(sm.total)}</b>점${sm.done === sm.count ? gradeTile(sm.total, 'gt-sm') : ''}</span>`;
+      <span class="pg-s"><b>${num(sm.total)}</b>점${sm.done === sm.count ? gradeTile(sm.total, 'gt-sm', sm.grade) : ''}</span>`;
     sections(cl).forEach((sec, i) => {
       const done = sec.items.filter(it => itemScore(cl, it, D.items[it.no]) != null).length;
       document.getElementById('sub' + i).textContent = done ? `${num(sm.subs[sec.name])}/${sec.max}점` : `${sec.max}점`;
@@ -556,8 +559,8 @@
       const why = cl.scoring === 'deduct' ? [v.light ? `−1 ${v.light}번` : '', v.big ? `−3 ${v.big}번` : ''].filter(Boolean).join(', ') : (v.level === 'half' ? '일부만' : '안 지켜짐');
       return `<li><b>${it.no}</b> ${esc(it.title)} <small>${esc(why)} · ${num(itemScore(cl, it, v))}/${it.max}점${v.edu ? ' · 교육조치' : ''}</small></li>`; }).join('');
     $app.innerHTML = bar(editId ? '고친 내용 저장' : '마무리', checkPath(type, storeId, editId)) + `<main class="page">
-      ${seal(sm.total, `${esc(storeName(storeId))} ${esc(cl.name)}`, editId && D.origTotal != null && D.origTotal !== sm.total ? `처음 ${num(D.origTotal)}점에서 바뀜` : (ded.length ? `감점 항목 ${ded.length}개` : '감점 없음'))}
-      ${sm.penalty ? `<p class="alert">중대사항 위반 ${sm.penalty / cl.penalty}건: 총점에서 ${sm.penalty}점을 더 뺐습니다. 오늘 바로 조치가 필요합니다.</p>`
+      ${seal(sm.total, `${esc(storeName(storeId))} ${esc(cl.name)}`, editId && D.origTotal != null && D.origTotal !== sm.total ? `처음 ${num(D.origTotal)}점에서 바뀜` : (ded.length ? `감점 항목 ${ded.length}개` : '감점 없음'), sm.grade)}
+      ${sm.penalty ? `<p class="alert"><b>KO</b> 중대사항 위반 ${sm.penalty / cl.penalty}건: 총점에서 ${sm.penalty}점을 더 뺐습니다. 오늘 바로 조치가 필요합니다.</p>`
         : sm.critical.length ? `<p class="alert">중요도 상 항목 ${sm.critical.length}개가 0점입니다. 오늘 바로 조치가 필요합니다.</p>` : ''}
       ${ded.length ? `<details class="rules ded-list" open><summary>감점 항목 ${ded.length}개</summary><ul>${dedList}</ul></details>` : ''}
       <div class="form">
@@ -763,7 +766,7 @@
       ${seal(x.total, `${esc(storeName(x.storeId))} ${esc(cl.name)}`, diff == null ? '첫 점검' : `지난번보다 ${diff >= 0 ? '+' : ''}${num(diff)}점`, xGrade(x))}
       ${isLocked(x) ? `<p class="alert">조치 기한(${fmtDateY(x.dueDate)})이 ${LOCK_DAYS}일 넘게 지나 조치를 올릴 수 없습니다. 이 점검은 최하위 등급(D)으로 봅니다.${s.role === 'hq' ? ' 기한을 늘려 주면 다시 올릴 수 있습니다.' : ' 기한 연장은 운영지원팀에 요청하세요.'}</p>`
         : openFixes(x) && openText(x) ? `<p class="alert">조치 ${esc(openText(x))}</p>` : ''}
-      ${x.penalty ? `<p class="alert">중대사항 위반: ${x.critical.map(n => esc(cl.items.find(i => i.no === n).title)).join(', ')}. 총점에서 ${num(x.penalty)}점을 더 뺐습니다. 오늘 바로 고치세요.</p>`
+      ${x.penalty ? `<p class="alert"><b>KO</b> 중대사항 위반: ${x.critical.map(n => esc(cl.items.find(i => i.no === n).title)).join(', ')}. 총점에서 ${num(x.penalty)}점을 더 뺐습니다. 오늘 바로 고치세요.</p>`
         : x.critical && x.critical.length ? `<p class="alert">중요도 상 0점: ${x.critical.map(n => esc(cl.items.find(i => i.no === n).title)).join(', ')}. 오늘 바로 고치고 재교육하세요.</p>` : ''}
       <dl class="facts">
         <dt>점검일</dt><dd>${fmtDateY(x.date)}</dd>
@@ -948,11 +951,11 @@
 
   // ---------- 결과 그림(카톡용) ----------
   async function summaryImage(x) {
-    const cl = CL[x.type]; const g = grade(x.total); const secs = sections(cl); const ded = deducted(cl, x);
+    const cl = CL[x.type]; const g = xGrade(x); const secs = sections(cl); const ded = deducted(cl, x);
     const W = 900, rowH = 46; const H = 360 + (secs.length + (x.penalty ? 1 : 0)) * rowH + 70 + Math.min(ded.length, 10) * 40 + 70;
     const c = document.createElement('canvas'); c.width = W; c.height = H; const t = c.getContext('2d');
     const F = '"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif';
-    const GC = { A: '#2D6A4F', B: '#2F5E86', C: '#B6731A', D: '#9E3324' };
+    const GC = { A: '#2D6A4F', B: '#2F5E86', C: '#B6731A', D: '#9E3324', KO: '#1B1F1D' };
     t.fillStyle = '#FFFFFF'; t.fillRect(0, 0, W, H);
     t.fillStyle = '#08261C'; t.fillRect(0, 0, W, 132);
     t.fillStyle = '#C9A24A'; t.font = `600 24px ${F}`; t.fillText('LEEJUNG GROUP  ' + cl.name, 48, 54);
@@ -961,7 +964,7 @@
     const nw = t.measureText(num(x.total)).width;
     t.font = `bold 34px ${F}`; t.fillText('점', 56 + nw, 262);
     t.fillStyle = GC[g.g]; t.fillRect(W - 48 - 96, 178, 96, 96);
-    t.fillStyle = '#FFFFFF'; t.font = `bold 58px ${F}`; t.textAlign = 'center'; t.fillText(g.g, W - 48 - 48, 247); t.textAlign = 'left';
+    t.fillStyle = '#FFFFFF'; t.font = `bold ${g.g.length > 1 ? 46 : 58}px ${F}`; t.textAlign = 'center'; t.fillText(g.g, W - 48 - 48, 247); t.textAlign = 'left';
     t.fillStyle = '#C9A24A'; t.fillRect(48, 292, W - 96, 3);
     t.fillStyle = '#6E6A63'; t.font = `24px ${F}`;
     t.fillText(`${g.label}   ${fmtDateY(x.date)}   ${byName(x.by)}   점검자 ${x.inspector}`, 48, 334);
