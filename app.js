@@ -825,7 +825,7 @@
     return `<div class="ded ${f ? 'is-fixed' : ''}">
       <div class="it-h"><span class="no">${it.no}</span><h4>${esc(it.title)}</h4><span class="pts"><b>${num(v.score)}</b>/${it.max}점</span></div>
       <p class="why">${esc(why)}${v.note ? `. ${esc(v.note)}` : ''}</p>
-      ${v.edu ? '<p class="edu-tag">교육조치 · 사진 없이 교육 내용으로 완료</p>' : ''}
+      ${v.edu ? `<p class="edu-tag">교육조치 · ${x.type === 'kitchen' ? '교육 내용으로 완료(사진은 있으면 같이)' : '사진 없이 교육 내용으로 완료'}</p>` : ''}
       <div class="ba">
         <div><p class="ba-h">조치 전</p>${photoStrip(v.photos) || '<p class="none">사진 없음</p>'}</div>
         <div><p class="ba-h">${v.edu ? '교육 조치' : '조치 후'}</p>${f ? photoStrip(f.photos) + `<p class="fix-n">${f.kind === 'edu' ? '<b>교육</b> ' : ''}${esc(f.note || '')}</p><p class="none">${esc(f.by || '')}, ${fmtTime(f.at)}</p>${hq ? `<button class="btn-sm" data-act="fixedit" data-no="${it.no}">조치 수정</button>` : ''}${lateText(x, f) ? `<p class="late ${/지나/.test(lateText(x, f)) ? 'late-bad' : ''}">${esc(lateText(x, f))}</p>` : ''}`
@@ -866,23 +866,39 @@
       } catch (er) { toast(er.message); e.target.disabled = false; e.target.textContent = '올리기'; }
     };
   }
-  // 교육조치 완료: 사진 없이 교육 내용·교육한 사람만 받음
+  // 교육조치 완료: 교육 내용·교육한 사람만 있으면 됨. 주방 점검은 사진도 찍어 같이 올릴 수 있음(없어도 됨, 카메라로만. 12-28 과장님)
   function eduDialog(x, no, it, dlg, fixAt) {
-    dlg.innerHTML = `<div class="pop" role="dialog" aria-label="교육 완료 올리기"><h3>${esc(it.title)}</h3><p class="pop-s">교육조치 항목입니다. 사진 없이 누구에게 어떤 교육을 했는지 적어 올려 주세요.</p>
+    const cam = x.type === 'kitchen'; let photos = [], closed = false;
+    const meta = { inspectionId: x.id, storeId: x.storeId, no, kind: 'after' };
+    dlg.innerHTML = `<div class="pop" role="dialog" aria-label="교육 완료 올리기"><h3>${esc(it.title)}</h3><p class="pop-s">교육조치 항목입니다. ${cam ? '누구에게 어떤 교육을 했는지 적어 올려 주세요. 사진은 찍어서 같이 올릴 수 있습니다(없어도 됩니다).' : '사진 없이 누구에게 어떤 교육을 했는지 적어 올려 주세요.'}</p>
+      ${cam ? `<div id="fxPh"></div>
+      <button class="btn btn-line" id="fxAdd" ${isPc ? 'disabled' : ''}>${ICON.camera} 사진 찍기</button>
+      ${isPc ? '<p class="pc-hint">사진은 휴대폰 카메라로만 찍을 수 있습니다.</p>' : ''}` : ''}
       <label class="fld"><span>교육 내용</span><textarea id="fxNote" rows="3" maxlength="1000" placeholder="예: 주방 직원 4명에게 칼·도마 구분 사용 교육"></textarea></label>
       <label class="fld"><span>교육한 사람</span><input id="fxBy" maxlength="30" value="${esc(localStorage.getItem('inspect.manager') || '')}"></label>
       <div class="actions"><button class="btn btn-line" id="fxCancel">취소</button><button class="btn btn-main" id="fxSave">올리기</button></div></div>`;
     document.body.appendChild(dlg);
-    dlg.querySelector('#fxCancel').onclick = () => dlg.remove();
+    if (cam) dlg.querySelector('#fxAdd').onclick = async () => {
+      const ids = await pickPhotos({ camera: true });
+      if (closed) { ids.forEach(r => API.deleteLocalPhoto(r)); return; } // 사진을 넣는 사이 창을 닫음
+      photos = photos.concat(ids); dlg.querySelector('#fxPh').innerHTML = photoStrip(photos); fillPhotos(dlg);
+      ids.forEach(r => API.uploadPhoto(r, meta).catch(() => {})); // 미리 올림
+    };
+    const prevPaste = pasteTarget; if (cam) pasteTarget = () => toast('조치 사진은 카메라로 찍어야 올릴 수 있습니다.');
+    const closeDlg = () => { closed = true; pasteTarget = prevPaste; dlg.remove(); };
+    dlg.querySelector('#fxCancel').onclick = async () => { for (const p of photos) await API.deleteLocalPhoto(p); closeDlg(); };
     dlg.querySelector('#fxSave').onclick = async e => {
       const by = dlg.querySelector('#fxBy').value.trim(); const note = dlg.querySelector('#fxNote').value.trim();
+      if (cam && shrinking) return toast('사진을 넣는 중입니다. 잠시 뒤 다시 눌러 주세요.');
       if (!note) return toast('교육 내용을 적어 주세요.');
       if (!by) return toast('교육한 사람 이름을 적어 주세요.');
       e.target.disabled = true; e.target.textContent = '올리는 중';
       try {
+        const up = await inParallel(photos, 3, p => API.uploadPhoto(p, meta));
+        for (const p of photos) await API.deleteLocalPhoto(p);
         localStorage.setItem('inspect.manager', by);
-        const nx = await API.fix(x.id, no, { kind: 'edu', photos: [], note, by, at: fixAt });
-        dlg.remove(); toast(nx._already ? '이미 다른 조치 완료가 올라와 있어 그 기록을 보여 드립니다.' : '교육 완료를 올렸습니다.'); renderResult(nx);
+        const nx = await API.fix(x.id, no, { kind: 'edu', photos: up, note, by, at: fixAt });
+        closeDlg(); toast(nx._already ? '이미 다른 조치 완료가 올라와 있어 그 기록을 보여 드립니다.' : '교육 완료를 올렸습니다.'); renderResult(nx);
       } catch (er) { toast(er.message); e.target.disabled = false; e.target.textContent = '올리기'; }
     };
   }
@@ -892,7 +908,7 @@
     const edu = f.kind === 'edu'; let keep = (f.photos || []).slice(); const reqId = API.uid();
     const dlg = document.createElement('div'); dlg.className = 'sheet-pop';
     dlg.innerHTML = `<div class="pop" role="dialog" aria-label="조치 수정"><h3>${esc(it.title)}</h3><p class="pop-s">매장이 올린 ${edu ? '교육 조치' : '조치'}를 고칩니다. 고친 기록은 이 항목 아래에 남습니다.</p>
-      ${edu ? '' : '<p class="pop-s">잘못 올라온 사진은 ×로 뺄 수 있습니다. 사진을 새로 받아야 하면 아래 「조치 되돌리기」를 눌러 매장이 다시 올리게 하세요.</p><div id="fePh"></div>'}
+      ${edu ? (keep.length ? '<p class="pop-s">잘못 올라온 사진은 ×로 뺄 수 있습니다.</p><div id="fePh"></div>' : '') : '<p class="pop-s">잘못 올라온 사진은 ×로 뺄 수 있습니다. 사진을 새로 받아야 하면 아래 「조치 되돌리기」를 눌러 매장이 다시 올리게 하세요.</p><div id="fePh"></div>'}
       <label class="fld"><span>${edu ? '교육 내용' : '조치 내용'}</span><textarea id="feNote" rows="3" maxlength="1000">${esc(f.note || '')}</textarea></label>
       <label class="fld"><span>${edu ? '교육한 사람' : '조치한 사람'}</span><input id="feBy" maxlength="30" value="${esc(f.by || '')}"></label>
       <label class="fld"><span>고친 사람</span><input id="feEd" maxlength="30" value="${esc(localStorage.getItem('inspect.inspector') || '')}"></label>
