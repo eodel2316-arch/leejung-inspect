@@ -6,6 +6,7 @@ window.APP_CONFIG = {
   APP_NAME: '이정그룹 매장 점검',
   HQ_NAME: '운영지원팀',
   // 매장 목록. 순서대로 화면에 나온다. id 는 바꾸지 말 것(기록이 이 값으로 묶인다).
+  // 마포·강남 이름은 12-29 화면만 바꿈. 저장 프로그램 STORE_LIST 는 옛 이름 그대로 둘 것(사진 폴더를 그 이름으로 찾음).
   STORES: [
     { id: 'haebong-samsung',   name: '해봉 삼성점',        brand: '해봉' },
     { id: 'haebong-yeouido',   name: '해봉 여의도점',      brand: '해봉' },
@@ -14,8 +15,8 @@ window.APP_CONFIG = {
     { id: 'haebong-mokdong',   name: '해봉 목동점',        brand: '해봉' },
     { id: 'dduksim-centerone', name: '뚝심한우 센터원점',  brand: '뚝심한우' },
     { id: 'dduksim-seolleung', name: '뚝심한우 선릉역점',  brand: '뚝심한우' },
-    { id: 'sukseong-mapo',     name: '숙성육관 마포점',    brand: '숙성육관' },
-    { id: 'utap-gangnam',      name: '우탭 강남점',        brand: '우탭' },
+    { id: 'sukseong-mapo',     name: '해봉 숙성육관 마포점', brand: '숙성육관' },
+    { id: 'utap-gangnam',      name: '뚝심한우 우탭 강남점', brand: '우탭' },
     { id: 'daesong-yeouido',   name: '대송참숯 여의도점',  brand: '대송참숯' },
     { id: 'daesong-gwanghwamun', name: '대송참숯 광화문점', brand: '대송참숯' },
     { id: 'un-garden',         name: '유엔가든',           brand: '유엔가든' },
