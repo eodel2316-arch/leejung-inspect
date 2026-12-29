@@ -19,7 +19,7 @@ window.APP_CONFIG = {
     { id: 'utap-gangnam',      name: '뚝심한우 우탭 강남점', brand: '우탭' },
     { id: 'daesong-yeouido',   name: '대송참숯 여의도점',  brand: '대송참숯' },
     { id: 'daesong-gwanghwamun', name: '대송참숯 광화문점', brand: '대송참숯' },
-    { id: 'un-garden',         name: '유엔가든',           brand: '유엔가든' },
+    { id: 'un-garden',         name: '유엔가든 역삼점',    brand: '유엔가든' },
     { id: 'noransang-yeoksam', name: '노란상소갈비 역삼점', brand: '노란상소갈비' }
   ],
   // 시험 모드 비밀번호(실제 비밀번호는 구글 시트 '매장' 탭에서 정한다)
